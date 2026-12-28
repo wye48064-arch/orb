@@ -1345,8 +1345,8 @@ private struct OrbisFluidUniforms {
     var size: SIMD2<Float> = .zero
     var time: Float = 0
     var blend: Float = 1
-    var fluidMix: Float = 0.55
-    var coverDim: Float = 0.92
+    var fluidMix: Float = 0.45
+    var coverDim: Float = 1.0
     var aspect: Float = 1
     var previousAspect: Float = 1
     var c1: SIMD4<Float> = SIMD4<Float>(0.20, 0.19, 0.24, 1)
@@ -1684,23 +1684,32 @@ private final class OrbisFluidAssets {
         return OrbisFluidAssets(cover: texture, aspect: aspect, palette: palette)
     }
 
-    private static let context = CIContext(options: [.cacheIntermediates: false])
-
-    /// Cover Overlay：长边 512px → 高斯模糊 16 → RGBA8 纹理（只算一次，不每帧模糊）
+    /// Cover Overlay：长边 512px 的「模糊封面」纹理（每首歌只算一次）。
+    /// 全部用 CoreGraphics 位图完成（不经 CoreImage 的线性工作空间，否则整层会被压暗成黑雾）：
+    /// ① 面积平均缩到 40px 色块层 ② 盒式模糊 3 次抹平 ③ 高质量插值放大回 512px。
     private static func makeCoverTexture(image: CGImage, device: MTLDevice) -> MTLTexture? {
         let fit = min(1, 512 / CGFloat(max(image.width, image.height)))
         let width = max(1, Int((CGFloat(image.width) * fit).rounded()))
         let height = max(1, Int((CGFloat(image.height) * fit).rounded()))
-        let source = CIImage(cgImage: image).transformed(by: CGAffineTransform(
-            scaleX: CGFloat(width) / CGFloat(image.width),
-            y: CGFloat(height) / CGFloat(image.height)
-        ))
-        let blurred = source.clampedToExtent()
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 16.0])
-            .cropped(to: source.extent)
-        guard let blurredCG = context.createCGImage(blurred, from: CGRect(x: 0, y: 0, width: width, height: height)) else {
-            return nil
+        let longSide = CGFloat(max(width, height))
+        let tinyW = max(1, Int((40 * CGFloat(width) / longSide).rounded()))
+        let tinyH = max(1, Int((40 * CGFloat(height) / longSide).rounded()))
+
+        var pixels: [UInt8]
+        if var tiny = drawPixels(image, width: tinyW, height: tinyH, quality: .low) {
+            boxBlur(&tiny, width: tinyW, height: tinyH, radius: 3, passes: 3)
+            if let small = makeImage(tiny, width: tinyW, height: tinyH),
+               let full = drawPixels(small, width: width, height: height, quality: .high) {
+                pixels = full
+            } else {
+                pixels = tiny
+            }
+        } else {
+            // 兜底：模糊链路失败时至少给出等比缩小后的封面，不留纯黑
+            guard let plain = drawPixels(image, width: width, height: height, quality: .high) else { return nil }
+            pixels = plain
         }
+
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .rgba8Unorm,
             width: width,
@@ -1710,6 +1719,49 @@ private final class OrbisFluidAssets {
         descriptor.usage = [.shaderRead]
         descriptor.storageMode = .shared
         guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+
+        // CGContext 位图首行在底部，Metal 纹理首行在顶部：翻转行序，保证背景与封面上下方向一致
+        flipVertically(&pixels, width: width, height: height)
+
+        let rowBytes = width * 4
+        if pixels.count == rowBytes * height {
+            pixels.withUnsafeBytes { raw in
+                guard let address = raw.baseAddress else { return }
+                texture.replace(
+                    region: MTLRegionMake2D(0, 0, width, height),
+                    mipmapLevel: 0,
+                    withBytes: address,
+                    bytesPerRow: rowBytes
+                )
+            }
+        } else {
+            // 尺寸不一致时按行补齐，避免越界读
+            var padded = [UInt8](repeating: 0, count: rowBytes * height)
+            let copyRows = min(height, pixels.count / max(rowBytes, 1))
+            if copyRows > 0 {
+                padded.withUnsafeMutableBytes { dst in
+                    pixels.withUnsafeBytes { src in
+                        guard let d = dst.baseAddress, let s = src.baseAddress else { return }
+                        memcpy(d, s, copyRows * rowBytes)
+                    }
+                }
+            }
+            padded.withUnsafeBytes { raw in
+                guard let address = raw.baseAddress else { return }
+                texture.replace(
+                    region: MTLRegionMake2D(0, 0, width, height),
+                    mipmapLevel: 0,
+                    withBytes: address,
+                    bytesPerRow: rowBytes
+                )
+            }
+        }
+        return texture
+    }
+
+    /// 把 CGImage 画进 RGBA8 位图（DeviceRGB 直通，不做色彩管理），返回 premultiplied RGBA 像素
+    private static func drawPixels(_ image: CGImage, width: Int, height: Int,
+                                   quality: CGInterpolationQuality) -> [UInt8]? {
         let rowBytes = width * 4
         var pixels = [UInt8](repeating: 0, count: rowBytes * height)
         let drawn: Bool = pixels.withUnsafeMutableBytes { raw -> Bool in
@@ -1723,21 +1775,116 @@ private final class OrbisFluidAssets {
                       space: CGColorSpaceCreateDeviceRGB(),
                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
                   ) else { return false }
-            ctx.interpolationQuality = .medium
-            ctx.draw(blurredCG, in: CGRect(x: 0, y: 0, width: width, height: height))
+            ctx.interpolationQuality = quality
+            ctx.setBlendMode(.copy)
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
             return true
         }
-        guard drawn else { return nil }
-        pixels.withUnsafeBytes { raw in
-            guard let address = raw.baseAddress else { return }
-            texture.replace(
-                region: MTLRegionMake2D(0, 0, width, height),
-                mipmapLevel: 0,
-                withBytes: address,
-                bytesPerRow: rowBytes
-            )
+        return drawn ? pixels : nil
+    }
+
+    private static func makeImage(_ source: [UInt8], width: Int, height: Int) -> CGImage? {
+        let rowBytes = width * 4
+        guard source.count >= rowBytes * height else { return nil }
+        var pixels = source
+        return pixels.withUnsafeMutableBytes { raw -> CGImage? in
+            guard let address = raw.baseAddress,
+                  let ctx = CGContext(
+                      data: address,
+                      width: width,
+                      height: height,
+                      bitsPerComponent: 8,
+                      bytesPerRow: rowBytes,
+                      space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  ) else { return nil }
+            // 位图是不透明的模糊封面，alpha 统一拉满，避免预乘系数把颜色带暗
+            for i in 0..<(width * height) {
+                address.storeBytes(of: UInt8(255), toByteOffset: i * 4 + 3, as: UInt8.self)
+            }
+            return ctx.makeImage()
         }
-        return texture
+    }
+
+    /// 行序翻转（CGContext 位图自底向上，Metal 纹理自顶向下）
+    private static func flipVertically(_ pixels: inout [UInt8], width: Int, height: Int) {
+        let rowBytes = width * 4
+        guard height > 1, pixels.count >= rowBytes * height else { return }
+        var flipped = [UInt8](repeating: 0, count: rowBytes * height)
+        flipped.withUnsafeMutableBytes { dst in
+            pixels.withUnsafeBytes { src in
+                guard let d = dst.baseAddress, let s = src.baseAddress else { return }
+                for y in 0..<height {
+                    memcpy(
+                        d.advanced(by: y * rowBytes),
+                        s.advanced(by: (height - 1 - y) * rowBytes),
+                        rowBytes
+                    )
+                }
+            }
+        }
+        pixels = flipped
+    }
+
+    /// 可分离盒式模糊（3 次 ≈ 高斯），只动 RGB，alpha 保持 255
+    private static func boxBlur(_ pixels: inout [UInt8], width: Int, height: Int, radius: Int, passes: Int) {
+        guard radius > 0, passes > 0, width > 2, height > 2 else { return }
+        let rowBytes = width * 4
+        var buffer = pixels
+        var temp = pixels
+        let window = Float(radius * 2 + 1)
+
+        for _ in 0..<passes {
+            // 横向：buffer -> temp
+            for y in 0..<height {
+                let row = y * rowBytes
+                var sum = SIMD3<Float>.zero
+                for i in -radius...radius {
+                    let x = min(max(i, 0), width - 1)
+                    let o = row + x * 4
+                    sum += SIMD3<Float>(Float(buffer[o]), Float(buffer[o + 1]), Float(buffer[o + 2]))
+                }
+                for x in 0..<width {
+                    let o = row + x * 4
+                    let avg = sum / window
+                    temp[o] = UInt8(min(255, max(0, avg.x.rounded())))
+                    temp[o + 1] = UInt8(min(255, max(0, avg.y.rounded())))
+                    temp[o + 2] = UInt8(min(255, max(0, avg.z.rounded())))
+                    temp[o + 3] = 255
+                    let outIndex = min(max(x - radius, 0), width - 1)
+                    let inIndex = min(max(x + radius + 1, 0), width - 1)
+                    let oo = row + outIndex * 4
+                    let oi = row + inIndex * 4
+                    sum -= SIMD3<Float>(Float(buffer[oo]), Float(buffer[oo + 1]), Float(buffer[oo + 2]))
+                    sum += SIMD3<Float>(Float(buffer[oi]), Float(buffer[oi + 1]), Float(buffer[oi + 2]))
+                }
+            }
+            // 纵向：temp -> buffer
+            for x in 0..<width {
+                let col = x * 4
+                var sum = SIMD3<Float>.zero
+                for i in -radius...radius {
+                    let y = min(max(i, 0), height - 1)
+                    let o = y * rowBytes + col
+                    sum += SIMD3<Float>(Float(temp[o]), Float(temp[o + 1]), Float(temp[o + 2]))
+                }
+                for y in 0..<height {
+                    let o = y * rowBytes + col
+                    let avg = sum / window
+                    buffer[o] = UInt8(min(255, max(0, avg.x.rounded())))
+                    buffer[o + 1] = UInt8(min(255, max(0, avg.y.rounded())))
+                    buffer[o + 2] = UInt8(min(255, max(0, avg.z.rounded())))
+                    buffer[o + 3] = 255
+                    let outIndex = min(max(y - radius, 0), height - 1)
+                    let inIndex = min(max(y + radius + 1, 0), height - 1)
+                    let oo = outIndex * rowBytes + col
+                    let oi = inIndex * rowBytes + col
+                    sum -= SIMD3<Float>(Float(temp[oo]), Float(temp[oo + 1]), Float(temp[oo + 2]))
+                    sum += SIMD3<Float>(Float(temp[oi]), Float(temp[oi + 1]), Float(temp[oi + 2]))
+                }
+            }
+        }
+        pixels = buffer
     }
 }
 
@@ -2051,11 +2198,12 @@ private final class OrbisFluidRenderer: @unchecked Sendable {
     float3 orbisCompose(float2 uv, constant Uniforms &u, texture2d<float> cover, float artAspect,
                         float4 c1, float4 c2, float4 c3, float4 c4) {
         constexpr sampler coverSampler(coord::normalized, address::clamp_to_edge, filter::linear);
-        // Cover Overlay：模糊封面铺底，保留封面自身的明暗结构与色彩走向
+        // Cover Overlay：模糊封面铺底，保留封面自身的明暗结构与色彩走向（轻微提亮暗部）
         float screenAspect = u.size.x / max(u.size.y, 1.0);
-        float3 base = saturate(cover.sample(coverSampler, orbisCoverUV(uv, artAspect, screenAspect)).rgb) * u.coverDim;
+        float3 raw = saturate(cover.sample(coverSampler, orbisCoverUV(uv, artAspect, screenAspect)).rgb);
+        float3 base = pow(raw, float3(0.9)) * u.coverDim;
         // Fluid Overlay：流体以 screen 方式给封面「加光」，不替换封面像素
-        float3 glow = orbisFluid(uv, u.time, c1, c2, c3, c4, u.rnd.x, u.rnd.y, u.rnd.z) * 0.40;
+        float3 glow = orbisFluid(uv, u.time, c1, c2, c3, c4, u.rnd.x, u.rnd.y, u.rnd.z) * 0.30;
         float3 lit = 1.0 - (1.0 - base) * (1.0 - glow);
         return mix(base, lit, u.fluidMix);
     }
@@ -2077,12 +2225,12 @@ private final class OrbisFluidRenderer: @unchecked Sendable {
         float peak = max(color.r, max(color.g, color.b));
         float brightness = dot(color, float3(0.299, 0.587, 0.114));
         float highlight = mix(peak, brightness, 0.18);
-        float ceiling = 0.74;
+        float ceiling = 0.86;
         color *= min(1.0, ceiling / max(highlight, 0.001));
         // 底部 / 顶部（状态栏后）/ 边缘渐隐
-        float bottomShade = smoothstep(0.30, 1.0, v.uv.y) * 0.26;
-        float topShade = orbisDescendingSmooth(0.22, 0.0, v.uv.y) * 0.14;
-        float edgeShade = smoothstep(0.30, 0.78, length(v.uv - 0.5)) * 0.06;
+        float bottomShade = smoothstep(0.30, 1.0, v.uv.y) * 0.16;
+        float topShade = orbisDescendingSmooth(0.22, 0.0, v.uv.y) * 0.04;
+        float edgeShade = smoothstep(0.30, 0.78, length(v.uv - 0.5)) * 0.03;
         color *= max(0.0, 1.0 - bottomShade - topShade - edgeShade);
         // 量化前的细噪点，防 8bit 色带（暂停 / 减弱动效时屏幕空间噪声保持静止）
         float noise = fract(52.9829189 * fract(dot(v.position.xy, float2(0.06711056, 0.00583715)))) - 0.5;
