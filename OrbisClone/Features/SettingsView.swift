@@ -213,7 +213,7 @@ struct SettingsView: View {
                 set: { store.state.hideMiniPlayer = $0 }
             ))
             Divider().background(pal.line)
-            toggleRow("记住上次停留的标签", "重新打开 App 时回到上次的首页 / 资源库 / 记录 / 设置", isOn: Binding(
+            toggleRow("记住上次停留的标签", "重新打开 App 时回到上次的主页 / 书库 / 音库 / 影库 / 设置", isOn: Binding(
                 get: { store.state.rememberLastTab },
                 set: { store.state.rememberLastTab = $0 }
             ))

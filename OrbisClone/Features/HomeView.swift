@@ -6,14 +6,15 @@ struct BookRef: Identifiable {
 
 // MARK: - 根视图（系统原生 TabView · 4 Tab + 搜索 Tab）
 
-/// 一级导航：首页 / 资源库 / 记录 / 设置 + 独立搜索 Tab。
+/// 一级导航：主页 / 书库 / 音库 / 影库 / 设置 + 独立搜索 Tab。
 /// rawValue 与 AppState.lastTab 兼容；搜索不写入持久化记录。
 enum OrbisTab: Int, Hashable, CaseIterable {
     case home = 0
-    case library = 1
-    case records = 2
-    case settings = 3
-    case search = 4
+    case books = 1
+    case audio = 2
+    case video = 3
+    case settings = 4
+    case search = 5
 }
 
 enum ResourceSection: String, Identifiable {
@@ -30,8 +31,6 @@ struct HomeView: View {
     @State private var tab: OrbisTab = .home
     @State private var searchQuery = ""
     @State private var showNow = false
-    @State private var showBookShelf = false
-    @State private var showAudioLibrary = false
     @State private var didRestoreTab = false
 
     private var pal: OrbisPalette {
@@ -54,11 +53,10 @@ struct HomeView: View {
             guard !didRestoreTab else { return }
             didRestoreTab = true
             guard store.state.rememberLastTab else { return }
-            switch store.state.lastTab {
-            case 1, 2: tab = .library
-            case 3: tab = .settings          // 设置
-            case 4: tab = .settings          // 兼容旧版：4 原为「设置」
-            default: tab = .home
+            if let saved = OrbisTab(rawValue: store.state.lastTab), saved != .search {
+                tab = saved
+            } else {
+                tab = .home
             }
         }
         .onChange(of: tab) { newValue in
@@ -89,14 +87,17 @@ struct HomeView: View {
     private var nativeTabs: some View {
         let tabs = TabView(selection: $tab) {
             // 使用 outline 版 SF Symbols：系统在标签栏中选中时会自动切换为填充样式
-            Tab("首页", systemImage: "house", value: OrbisTab.home) {
+            Tab("主页", systemImage: "house", value: OrbisTab.home) {
                 homeContent
             }
-            Tab("资源库", systemImage: "square.grid.2x2", value: OrbisTab.library) {
-                VideoLibraryView()
+            Tab("书库", systemImage: "books.vertical", value: OrbisTab.books) {
+                BookShelfView()
             }
-            Tab("记录", systemImage: "clock", value: OrbisTab.records) {
-                VideoRecordsView(initialSegment: 0, showsDoneButton: false)
+            Tab("音库", systemImage: "music.note", value: OrbisTab.audio) {
+                AudioLibraryView()
+            }
+            Tab("影库", systemImage: "play.rectangle", value: OrbisTab.video) {
+                VideoLibraryView()
             }
             Tab("设置", systemImage: "gearshape", value: OrbisTab.settings) {
                 SettingsView()
@@ -136,14 +137,17 @@ struct HomeView: View {
     private var legacyTabs: some View {
         TabView(selection: $tab) {
             homeContent
-                .tabItem { Label("首页", systemImage: "house.fill") }
+                .tabItem { Label("主页", systemImage: "house.fill") }
                 .tag(OrbisTab.home)
+            BookShelfView()
+                .tabItem { Label("书库", systemImage: "books.vertical.fill") }
+                .tag(OrbisTab.books)
+            AudioLibraryView()
+                .tabItem { Label("音库", systemImage: "music.note") }
+                .tag(OrbisTab.audio)
             VideoLibraryView()
-                .tabItem { Label("资源库", systemImage: "square.grid.2x2.fill") }
-                .tag(OrbisTab.library)
-            VideoRecordsView(initialSegment: 0, showsDoneButton: false)
-                .tabItem { Label("记录", systemImage: "clock.fill") }
-                .tag(OrbisTab.records)
+                .tabItem { Label("影库", systemImage: "play.rectangle.fill") }
+                .tag(OrbisTab.video)
             SettingsView()
                 .tabItem { Label("设置", systemImage: "gearshape.fill") }
                 .tag(OrbisTab.settings)
@@ -154,33 +158,19 @@ struct HomeView: View {
         .tint(OrbisTheme.glassBlue)
     }
 
-    // MARK: 首页内容（书库 / 音库以全高 sheet 打开，影库直接切到「资源库」）
+    // MARK: 首页内容（书库 / 音库 / 影库卡片直接切换到对应底栏 Tab）
 
     private var homeContent: some View {
         HomeDashboardView(
             onOpenResource: { section in
                 switch section {
-                case .books: showBookShelf = true
-                case .audio: showAudioLibrary = true
-                case .video: tab = .library
+                case .books: tab = .books
+                case .audio: tab = .audio
+                case .video: tab = .video
                 }
             },
             onOpenSearch: { tab = .search }
         )
-        .sheet(isPresented: $showBookShelf) {
-            BookShelfView()
-                .environmentObject(store)
-                .environmentObject(player)
-                .environment(\.orbis, pal)
-                .presentationDragIndicator(.visible)
-        }
-        .sheet(isPresented: $showAudioLibrary) {
-            AudioLibraryView()
-                .environmentObject(store)
-                .environmentObject(player)
-                .environment(\.orbis, pal)
-                .presentationDragIndicator(.visible)
-        }
     }
 }
 
