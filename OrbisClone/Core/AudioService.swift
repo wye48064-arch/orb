@@ -241,11 +241,24 @@ enum AudioService {
                 if let t = parseTimeTag(tag) { times.append(t) }
             }
             let textOut = rest.trimmingCharacters(in: .whitespaces)
-            if textOut.isEmpty || times.isEmpty { continue }
+            if textOut.isEmpty || times.isEmpty || isCreditLine(textOut) { continue }
             for t in times { lines.append(LyricLine(time: t, text: textOut)) }
         }
         lines.sort { $0.time < $1.time }
         return lines
+    }
+
+    /// 过滤歌词文件里的词曲编曲等制作名单，避免没有正文歌词时仍展示名单
+    static func isCreditLine(_ text: String) -> Bool {
+        let compact = text.replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "\t", with: "")
+        let labels = ["作词", "作曲", "编曲", "制作人", "混音", "母带", "录音", "和声", "监制", "出品", "发行", "词", "曲", "OP", "SP"]
+        for label in labels {
+            if compact.hasPrefix(label + ":") || compact.hasPrefix(label + "：") {
+                return true
+            }
+        }
+        return false
     }
 
     static func parseTimeTag(_ tag: String) -> Double? {
@@ -277,6 +290,7 @@ final class AudioPlayer: ObservableObject {
     private var endObserver: NSObjectProtocol?
     private weak var store: AppStore?
     private var loadToken: Int = 0
+    private var pendingSeekTarget: Double?
 
     init() {
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] _ in
@@ -292,6 +306,7 @@ final class AudioPlayer: ObservableObject {
 
     /// 当前实际播放时间（AVPlayer 为准，定时器 / 进度条读它）
     var currentPlaybackTime: Double {
+        if let pending = pendingSeekTarget { return pending }
         guard let p = player else { return progress }
         let sec = CMTimeGetSeconds(p.currentTime())
         if sec.isFinite && sec >= 0 { return sec }
@@ -322,6 +337,7 @@ final class AudioPlayer: ObservableObject {
         current = song
         duration = max(song.duration, 0)
         progress = 0
+        pendingSeekTarget = nil
         player?.pause()
         do {
             guard let src = store.state.audioSources.first(where: { $0.id == song.sourceId }) else {
@@ -379,7 +395,7 @@ final class AudioPlayer: ObservableObject {
     }
 
     func toggle() {
-        guard let p = player else { return }
+        guard !loading, let p = player else { return }
         if isPlaying {
             p.pause()
             isPlaying = false
@@ -393,13 +409,19 @@ final class AudioPlayer: ObservableObject {
         let upper = duration > 0 ? duration : max(0, t)
         let target = min(max(0, t), upper)
         progress = target
-        guard let p = player else { return }
+        pendingSeekTarget = target
+        guard let p = player else {
+            pendingSeekTarget = nil
+            return
+        }
         let shouldResume = resume ?? isPlaying
         let token = loadToken
         let time = CMTime(seconds: target, preferredTimescale: 600)
         p.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self = self, self.loadToken == token, self.player === p else { return }
+                self.pendingSeekTarget = nil
+                self.progress = target
                 if shouldResume && self.isPlaying {
                     p.play()
                 }
