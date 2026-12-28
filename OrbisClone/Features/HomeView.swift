@@ -68,11 +68,14 @@ struct HomeView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: store.toast)
-        .fullScreenCover(isPresented: $showNow) {
+        // 正在播放：系统 sheet + 大尺寸 detent，下拉手势与系统 grabber 均由系统提供
+        .sheet(isPresented: $showNow) {
             NowPlayingView()
                 .environmentObject(store)
                 .environmentObject(player)
                 .environment(\.orbis, pal)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showSettings) {
             SettingsView()

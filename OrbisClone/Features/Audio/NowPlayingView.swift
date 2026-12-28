@@ -10,7 +10,6 @@ struct NowPlayingView: View {
     @EnvironmentObject var store: AppStore
     @EnvironmentObject var player: AudioPlayer
     @Environment(\.orbis) private var pal
-    @Environment(\.dismiss) private var dismiss
 
     @Namespace private var coverSpace
 
@@ -25,18 +24,11 @@ struct NowPlayingView: View {
     @State private var wasPlayingBeforeScrub = false
 
     // 交互
-    @State private var dragOffset: CGFloat = 0
     @State private var slideX: CGFloat = 0
     @State private var volume: Double = 0.5
     @State private var outputName: String = "本机扬声器"
     @State private var userScrollPauseUntil: Date = .distantPast
     @State private var resumeTask: Task<Void, Never>?
-
-    // 版面：下方控件实际高度，用于精确计算封面可用空间（不写死封面尺寸）
-    @State private var lowerChromeHeight: CGFloat = 286
-    private let grabberHeight: CGFloat = 26
-    private let coverGapTop: CGFloat = 2
-    private let coverGapBottom: CGFloat = 10
 
     private var song: Song? { player.current }
 
@@ -89,31 +81,21 @@ struct NowPlayingView: View {
     // MARK: Body
 
     var body: some View {
+        // 版面完全在系统 sheet 的安全区内计算：不 ignoresSafeArea、不手动画 grabber
         GeometryReader { geo in
-            let safeSize = CGSize(
-                width: geo.size.width,
-                height: max(0, geo.size.height - geo.safeAreaInsets.top - geo.safeAreaInsets.bottom)
-            )
+            let plan = PhonePlayerPlan(size: geo.size)
             Group {
                 if lyricMode {
-                    lyricLayout(size: safeSize)
+                    lyricLayout(plan: plan)
                 } else {
-                    coverLayout(size: safeSize)
+                    coverLayout(plan: plan)
                 }
             }
-            .padding(.top, geo.safeAreaInsets.top)
-            .padding(.bottom, geo.safeAreaInsets.bottom)
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
-        // 背景单独放在 background 层并铺满全屏；内容按 safeAreaInsets 手动内缩，绝不溢出安全区
+        // 背景单独放在 background 层铺满整张 sheet（含安全区），内容不越界
         .background(ambientBackground)
-        .ignoresSafeArea()
-        .offset(y: dragOffset)
         .preferredColorScheme(.dark)
-        .onPreferenceChange(LowerChromeHeightKey.self) { height in
-            guard height > 0, abs(height - lowerChromeHeight) > 0.5 else { return }
-            lowerChromeHeight = height
-        }
         .onReceive(player.clock.$time) { value in
             guard !isScrubbing else { return }
             if abs(value - barTime) > 0.001 { barTime = value }
@@ -150,101 +132,45 @@ struct NowPlayingView: View {
 
     // MARK: 安全区内的两种布局
 
-    @ViewBuilder
-    private func coverLayout(size: CGSize) -> some View {
-        let horizontal: CGFloat = 22
-        let maxSide = max(120, size.width - horizontal * 2)
-        let fixed = grabberHeight + coverGapTop + coverGapBottom + lowerChromeHeight
-        let available = size.height - fixed
-
-        if available >= 150 {
-            let side = min(maxSide, available)
-            VStack(spacing: 0) {
-                grabber
-                Spacer(minLength: coverGapTop)
-                bigCover(side: side)
-                Spacer(minLength: coverGapBottom)
-                lowerChrome
-            }
-            .padding(.horizontal, horizontal)
-            .padding(.bottom, 2)
-            .frame(width: size.width, height: size.height, alignment: .top)
-        } else {
-            // 极端小屏 / 横屏：不挤压也不溢出，改为安全区内滚动
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 0) {
-                    grabber
-                    bigCover(side: max(140, min(maxSide, size.height * 0.34)))
-                        .padding(.top, 8)
-                    lowerChrome
-                        .padding(.top, 12)
-                }
-                .padding(.horizontal, horizontal)
-                .padding(.bottom, 12)
-            }
-            .frame(width: size.width, height: size.height)
+    /// 封面模式：顶部留白 → 封面(屏宽 82%) → 36 → 歌名歌手 → 进度条+时间 → 控制排 → 音量 → 底排 → 底部留白
+    private func coverLayout(plan: PhonePlayerPlan) -> some View {
+        VStack(spacing: 0) {
+            Color.clear.frame(height: plan.topPadding)
+            bigCover(side: plan.coverSide)
+            Color.clear.frame(height: PhonePlayerPlan.coverToHeader)
+            bigTitleRow
+            Spacer(minLength: PhonePlayerPlan.titleToProgress)
+            progressSection
+            Spacer(minLength: PhonePlayerPlan.progressToTransport)
+            controlsRow
+            Spacer(minLength: PhonePlayerPlan.transportToVolume)
+            volumeRow
+            Spacer(minLength: PhonePlayerPlan.volumeToFooter)
+            bottomRow
+            Color.clear.frame(height: plan.bottomGap)
         }
+        .padding(.horizontal, plan.horizontalInset)
+        .frame(width: plan.size.width, height: plan.size.height, alignment: .top)
     }
 
-    private func lyricLayout(size: CGSize) -> some View {
+    /// 歌词模式：头部（小封面+歌名+收藏+更多）先下移到安全区内，再是歌词区与下方控件
+    private func lyricLayout(plan: PhonePlayerPlan) -> some View {
         VStack(spacing: 0) {
-            grabber
+            Color.clear.frame(height: plan.lyricsTopPadding)
             lyricHeaderRow
-                .padding(.top, 2)
             lyricsPane
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             progressSection
+            Spacer(minLength: PhonePlayerPlan.progressToTransport)
             controlsRow
+            Spacer(minLength: PhonePlayerPlan.transportToVolume)
             volumeRow
+            Spacer(minLength: PhonePlayerPlan.volumeToFooter)
             bottomRow
+            Color.clear.frame(height: plan.bottomGap)
         }
-        .padding(.horizontal, 22)
-        .padding(.bottom, 2)
-        .frame(width: size.width, height: size.height, alignment: .top)
-    }
-
-    /// 封面模式下的下方控件组（歌名歌手 / 进度条 / 控制排 / 音量 / 底排）
-    private var lowerChrome: some View {
-        VStack(spacing: 0) {
-            bigTitleRow
-            progressSection
-            controlsRow
-            volumeRow
-            bottomRow
-        }
-        .background(
-            GeometryReader { proxy in
-                Color.clear.preference(key: LowerChromeHeightKey.self, value: proxy.size.height)
-            }
-        )
-    }
-
-    // MARK: 顶部拖拽小横条
-
-    private var grabber: some View {
-        Capsule(style: .continuous)
-            .fill(Color.white.opacity(0.32))
-            .frame(width: 46, height: 5)
-            .padding(.top, 8)
-            .frame(maxWidth: .infinity)
-            .frame(height: 26)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 2)
-                    .onChanged { value in
-                        let h = value.translation.height
-                        dragOffset = h > 0 ? h : h * 0.12
-                    }
-                    .onEnded { value in
-                        if value.translation.height > 110 || value.predictedEndTranslation.height > 240 {
-                            dismiss()
-                        } else {
-                            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
-                                dragOffset = 0
-                            }
-                        }
-                    }
-            )
+        .padding(.horizontal, plan.horizontalInset)
+        .frame(width: plan.size.width, height: plan.size.height, alignment: .top)
     }
 
     // MARK: 氛围背景（模糊 + 压暗 + 降饱和）
@@ -387,7 +313,7 @@ struct NowPlayingView: View {
             starButton
             moreMenu
         }
-        .padding(.top, 2)
+        .frame(minHeight: PhonePlayerPlan.headerHeight)
     }
 
     private var lyricHeaderRow: some View {
@@ -397,7 +323,7 @@ struct NowPlayingView: View {
             starButton
             moreMenu
         }
-        .padding(.bottom, 6)
+        .padding(.bottom, 10)
     }
 
     private var starButton: some View {
@@ -599,7 +525,7 @@ struct NowPlayingView: View {
                 }
             }
         }
-        .padding(.top, 12)
+        .frame(minHeight: PhonePlayerPlan.progressHeight)
     }
 
     // MARK: 控制排（随机 / 上一首 / 播放暂停 / 下一首 / 循环）
@@ -626,7 +552,6 @@ struct NowPlayingView: View {
             }
         }
         .frame(height: 72)
-        .padding(.top, 8)
     }
 
     private func iconButton(
@@ -689,7 +614,6 @@ struct NowPlayingView: View {
                 .font(.system(size: 13, weight: .medium))
                 .foregroundColor(.white.opacity(0.72))
         }
-        .padding(.top, 14)
         .background(
             SystemVolumeWriter(volume: volume)
                 .frame(width: 1, height: 1)
@@ -737,7 +661,6 @@ struct NowPlayingView: View {
             .accessibilityLabel("播放列表")
         }
         .frame(height: 46)
-        .padding(.top, 8)
     }
 
     // MARK: 工具
@@ -752,12 +675,49 @@ struct NowPlayingView: View {
     }
 }
 
-// MARK: - 细线进度条（无圆点，拖动加粗 + 气泡）
+// MARK: - 播放页纵向版面（按屏宽 / 屏高等比求解，不写死像素）
 
-private struct LowerChromeHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
+/// 参照 Apple Music 正在播放页与 Coda `NowPlayingSplitColumnPlan` 的求解方式：
+/// 先按基准行高算出固定块总高，再把「屏宽 82%」的封面与剩余高度取小，保证内容永不溢出安全区；
+/// 剩余空间交给 Spacer 弹性分配，因此换机型不会出现大段空白或把控件挤出屏幕。
+private struct PhonePlayerPlan {
+    let size: CGSize
+    let horizontalInset: CGFloat
+    let topPadding: CGFloat
+    let coverSide: CGFloat
+    let bottomGap: CGFloat
+    let lyricsTopPadding: CGFloat
+
+    // 基准行高（iPhone 竖屏，来自 Apple Music 附图比例）
+    static let headerHeight: CGFloat = 52
+    static let progressHeight: CGFloat = 56
+    static let transportHeight: CGFloat = 70
+    static let volumeHeight: CGFloat = 28
+    static let footerHeight: CGFloat = 44
+
+    // 基准间距
+    static let coverToHeader: CGFloat = 36
+    static let titleToProgress: CGFloat = 14
+    static let progressToTransport: CGFloat = 22
+    static let transportToVolume: CGFloat = 26
+    static let volumeToFooter: CGFloat = 24
+
+    init(size: CGSize) {
+        let w = max(size.width, 1)
+        let h = max(size.height, 1)
+        self.size = size
+
+        horizontalInset = min(28, max(18, w * 0.056))
+        topPadding = min(44, max(24, h * 0.048))
+        bottomGap = max(24, min(34, h * 0.038))
+        lyricsTopPadding = min(26, max(8, h * 0.022))
+
+        let fixed = Self.coverToHeader + Self.headerHeight + Self.titleToProgress
+            + Self.progressHeight + Self.progressToTransport + Self.transportHeight
+            + Self.transportToVolume + Self.volumeHeight + Self.volumeToFooter + Self.footerHeight
+        let widthLimit = w * 0.82
+        let heightLimit = h - topPadding - bottomGap - fixed - 16
+        coverSide = max(120, min(widthLimit, heightLimit))
     }
 }
 
