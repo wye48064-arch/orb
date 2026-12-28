@@ -4,16 +4,15 @@ struct BookRef: Identifiable {
     let id: String
 }
 
-// MARK: - 根视图（系统原生 TabView · 4 Tab + 搜索 Tab）
+// MARK: - 根视图（系统原生 TabView · 主页 / 书库 / 音库 / 影库 + 独立搜索 Tab）
 
-/// 一级导航：主页 / 书库 / 音库 / 影库 / 设置 + 独立搜索 Tab。
+/// 一级导航：主页 / 书库 / 音库 / 影库 + 独立搜索 Tab；设置入口位于主页右上角。
 /// rawValue 与 AppState.lastTab 兼容；搜索不写入持久化记录。
 enum OrbisTab: Int, Hashable, CaseIterable {
     case home = 0
     case books = 1
     case audio = 2
     case video = 3
-    case settings = 4
     case search = 5
 }
 
@@ -31,6 +30,7 @@ struct HomeView: View {
     @State private var tab: OrbisTab = .home
     @State private var searchQuery = ""
     @State private var showNow = false
+    @State private var showSettings = false
     @State private var didRestoreTab = false
 
     private var pal: OrbisPalette {
@@ -78,6 +78,13 @@ struct HomeView: View {
                 .environmentObject(player)
                 .environment(\.orbis, pal)
         }
+        .sheet(isPresented: $showSettings) {
+            SettingsView()
+                .environmentObject(store)
+                .environmentObject(player)
+                .environment(\.orbis, pal)
+                .presentationDragIndicator(.visible)
+        }
     }
 
     // MARK: iOS 26 原生 Liquid Glass TabView
@@ -98,9 +105,6 @@ struct HomeView: View {
             }
             Tab("影库", systemImage: "play.rectangle", value: OrbisTab.video) {
                 VideoLibraryView()
-            }
-            Tab("设置", systemImage: "gearshape", value: OrbisTab.settings) {
-                SettingsView()
             }
             // role: .search 由系统自动固定在右侧并分离为独立圆形玻璃按钮；标题与放大镜图标由系统提供
             Tab(value: OrbisTab.search, role: .search) {
@@ -148,9 +152,6 @@ struct HomeView: View {
             VideoLibraryView()
                 .tabItem { Label("影库", systemImage: "play.rectangle.fill") }
                 .tag(OrbisTab.video)
-            SettingsView()
-                .tabItem { Label("设置", systemImage: "gearshape.fill") }
-                .tag(OrbisTab.settings)
             LegacySearchTab(searchQuery: $searchQuery)
                 .tabItem { Label("搜索", systemImage: "magnifyingglass") }
                 .tag(OrbisTab.search)
@@ -169,7 +170,8 @@ struct HomeView: View {
                 case .video: tab = .video
                 }
             },
-            onOpenSearch: { tab = .search }
+            onOpenSearch: { tab = .search },
+            onOpenSettings: { showSettings = true }
         )
     }
 }
@@ -212,6 +214,7 @@ struct HomeDashboardView: View {
     @Environment(\.orbis) private var pal
     var onOpenResource: (ResourceSection) -> Void = { _ in }
     var onOpenSearch: () -> Void = {}
+    var onOpenSettings: () -> Void = {}
 
     @State private var page = 0
     @State private var showBookSources = false
@@ -283,6 +286,15 @@ struct HomeDashboardView: View {
                     .foregroundColor(pal.sub)
             }
             Spacer()
+            Button(action: { onOpenSettings() }) {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(pal.ink)
+                    .frame(width: 42, height: 42)
+                    .liquidGlassCapsule(fillOpacity: 0.58, depth: 0.7, interactive: true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("设置")
         }
     }
 
