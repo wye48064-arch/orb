@@ -290,15 +290,15 @@ struct NowPlayingView: View {
 
     // MARK: 安全区内的两种布局
 
-    /// 封面模式上半区（弹性区域）：顶部留白 → 封面(屏宽 82%) → 歌名歌手；
-    /// 标题以下的剩余空间全部由末尾 Spacer 吃掉，底部控制区交给共享的 `bottomControls` 固定贴底。
+    /// 封面模式上半区（弹性区域）：顶部弹性留白（把封面+名字整体往下推）→ 封面 → 歌名歌手；
+    /// 歌手到进度条用固定间距，剩余空间全部由顶部 Spacer 吸收，因此标题↔进度不会被撑宽。
     private func coverTopArea(plan: PhonePlayerPlan) -> some View {
         VStack(spacing: 0) {
-            Color.clear.frame(height: plan.topPadding)
+            Spacer(minLength: plan.topPadding + plan.coverTopExtra)
             bigCover(side: plan.coverSide)
             Color.clear.frame(height: PhonePlayerPlan.coverToHeader)
             bigTitleRow
-            Spacer(minLength: PhonePlayerPlan.titleToProgress)
+            Color.clear.frame(height: plan.titleProgressGap)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
@@ -1069,6 +1069,10 @@ private struct PhonePlayerPlan {
     let coverSide: CGFloat
     let bottomGap: CGFloat
     let lyricsTopPadding: CGFloat
+    /// 封面模式：封面上方额外下移量（把封面+名字整体往下推一点）
+    let coverTopExtra: CGFloat
+    /// 封面模式：歌手名 → 进度条之间的固定舒适间距（不再被 Spacer 弹性撑宽）
+    let titleProgressGap: CGFloat
 
     // 基准行高（iPhone 竖屏，来自 Apple Music 附图比例）
     static let headerHeight: CGFloat = 52
@@ -1106,6 +1110,21 @@ private struct PhonePlayerPlan {
         let widthLimit = w * 0.82
         let heightLimit = h - topPadding - bottomGap - Self.fixedBlocks - 12
         coverSide = max(120, min(widthLimit, heightLimit))
+
+        // 底部固定控制区总高（进度行 + 控制排 + 音量 + 底排及它们之间的固定间距，不含 bottomGap）
+        let bottomControlsHeight = Self.progressHeight + Self.progressToTransport
+            + Self.transportHeight + Self.transportToVolume
+            + Self.volumeHeight + Self.volumeToFooter + Self.footerHeight
+
+        // 封面尺寸确定后，封面上方留白与「歌手→进度」间距共同分配剩余纵向空间 R（守恒：topExtra + gap = R）。
+        // 大屏 R 较充裕：只给歌手→进度留 44pt 固定舒适间距，其余全部移到封面上方，
+        // 于是封面+名字整体适度下移、名字到进度条不再被撑成大段空白，而底部控制区位置保持不变。
+        let remaining = h - topPadding - bottomGap - coverSide
+            - Self.coverToHeader - Self.headerHeight - bottomControlsHeight
+        let gapIdeal: CGFloat = 44
+        let gap = max(Self.titleToProgress, min(gapIdeal, remaining))
+        titleProgressGap = gap
+        coverTopExtra = max(0, remaining - gap)
     }
 }
 
