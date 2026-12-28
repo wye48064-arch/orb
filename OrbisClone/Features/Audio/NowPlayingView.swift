@@ -1,3 +1,15 @@
+//
+//  NowPlayingView.swift
+//  OrbisClone
+//
+//  第三方实现引用与许可证声明（仅个人使用，不再分发）：
+//  - 布局几何 / 顶部把手 / 下拉阈值（60×5 胶囊、顶距 8pt、110/190 关闭阈值、
+//    封面滑动切歌的 110 / w×0.3 阈值）：参照 Coda（SPDX: GPL-3.0-only；仓库根 LICENSE 为 AGPL-3.0）
+//    的 `NowPlayingPresentation.swift` / `NowPlayingArtworkSwipe.swift`
+//  - 流光背景（Fluid Overlay / Light Wave / Color Dithering）：
+//    BetterLyrics（https://github.com/jayfunc/BetterLyrics，GPL-3.0）`FluidBackgroundEffect.cs`，
+//    其本身源自 Storyteller-Studios/Isolation 的 effect.hlsl
+//
 import SwiftUI
 import UIKit
 import AVFoundation
@@ -97,8 +109,8 @@ struct NowPlayingView: View {
     // MARK: Body
 
     var body: some View {
-        // 参照 Coda 播放页：整页是 fullScreenCover 全屏覆盖（HomeView 处 / iOS 18+ 带 zoom 转场），
-        // 封面驱动的 Metal 流动背景 ignoresSafeArea 铺到状态栏与底部，顶部不再有卡片缝隙或黑条。
+        // 播放页呈现：HomeView 处 fullScreenCover + 透明背景（iOS 18+ 系统 zoom 转场自带交互式下拉关闭），
+        // 等价于 Apple Music 的全屏 sheet；内容遵守安全区，背景（模糊封面 + 流光）ignoresSafeArea 铺到状态栏与底部。
         ZStack {
             OrbisFluidBackground(
                 artwork: artwork,
@@ -131,7 +143,7 @@ struct NowPlayingView: View {
                 .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
             }
 
-            // 顶部把手：Coda 同款 60×5 胶囊（距安全区顶 8pt）
+            // 顶部把手：系统 grabber 样式 60×5 胶囊（距安全区顶 8pt，Coda `NowPlayingPresentationMetrics` 同款）
             playerHandle
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
@@ -884,9 +896,9 @@ struct NowPlayingView: View {
 
 // MARK: - 播放页纵向版面（按屏宽 / 屏高等比求解，不写死像素）
 
-/// 参照 Apple Music 正在播放页与 Coda `NowPlayingSplitColumnPlan` 的求解方式：
-/// 先按基准行高算出固定块总高，再把「屏宽 82%」的封面与剩余高度取小，保证内容永不溢出安全区；
-/// 剩余空间交给 Spacer 弹性分配，因此换机型不会出现大段空白或把控件挤出屏幕。
+/// 参照 Apple Music 正在播放页与 Coda `NowPlayingPresentationMetrics` / `NowPlayingSplitColumnPlan` 的求解方式：
+/// 先按基准行高算出固定块总高，再让「屏宽 82%」的封面优先成立（只在极小屏才按剩余高度收缩），
+/// 保证内容永不溢出安全区；剩余空间交给 Spacer 弹性分配，因此换机型不会出现大段空白或把控件挤出屏幕。
 private struct PhonePlayerPlan {
     let size: CGSize
     let horizontalInset: CGFloat
@@ -897,35 +909,39 @@ private struct PhonePlayerPlan {
 
     // 基准行高（iPhone 竖屏，来自 Apple Music 附图比例）
     static let headerHeight: CGFloat = 52
-    static let progressHeight: CGFloat = 56
-    static let transportHeight: CGFloat = 70
-    static let volumeHeight: CGFloat = 28
-    static let footerHeight: CGFloat = 44
+    static let progressHeight: CGFloat = 52
+    static let transportHeight: CGFloat = 72
+    static let volumeHeight: CGFloat = 26
+    static let footerHeight: CGFloat = 46
 
-    // 基准间距
-    static let coverToHeader: CGFloat = 36
-    static let titleToProgress: CGFloat = 14
-    static let progressToTransport: CGFloat = 22
-    static let transportToVolume: CGFloat = 26
-    static let volumeToFooter: CGFloat = 24
+    // 基准间距（Spacer 的 minLength；有富余空间时由 Spacer 均分）
+    static let coverToHeader: CGFloat = 28
+    static let titleToProgress: CGFloat = 12
+    static let progressToTransport: CGFloat = 14
+    static let transportToVolume: CGFloat = 18
+    static let volumeToFooter: CGFloat = 20
+
+    /// 固定块总高（不含 Spacer 弹性增量）
+    static let fixedBlocks: CGFloat = coverToHeader + headerHeight + titleToProgress
+        + progressHeight + progressToTransport + transportHeight
+        + transportToVolume + volumeHeight + volumeToFooter + footerHeight
 
     init(size: CGSize) {
         let w = max(size.width, 1)
         let h = max(size.height, 1)
         self.size = size
 
-        horizontalInset = min(28, max(18, w * 0.056))
-        // 全屏覆盖后安全区顶部多了一枚 5pt 把手（距顶 8pt），顶部留白随之略增、仍保持 Apple Music 的紧凑比例
-        topPadding = min(48, max(34, h * 0.052))
+        // Apple Music 附图左右留白 32pt（393pt 宽）
+        horizontalInset = min(32, max(20, w * 0.08))
+        // 顶部留白：82% 封面后封面底仍落在 Apple Music 的 398pt 附近，顶部仍需避开 5pt 把手
+        topPadding = min(34, max(18, h * 0.03))
+        // 底排距底部安全区至少 24pt
         bottomGap = max(24, min(34, h * 0.038))
-        // 歌词模式头部要避开顶部把手，留 30pt 起步
-        lyricsTopPadding = max(30, min(42, h * 0.04))
+        // 歌词模式头部（小封面 58 + 标题）顶距 28~34pt，避开顶部把手
+        lyricsTopPadding = max(28, min(42, h * 0.04))
 
-        let fixed = Self.coverToHeader + Self.headerHeight + Self.titleToProgress
-            + Self.progressHeight + Self.progressToTransport + Self.transportHeight
-            + Self.transportToVolume + Self.volumeHeight + Self.volumeToFooter + Self.footerHeight
         let widthLimit = w * 0.82
-        let heightLimit = h - topPadding - bottomGap - fixed - 16
+        let heightLimit = h - topPadding - bottomGap - Self.fixedBlocks - 12
         coverSide = max(120, min(widthLimit, heightLimit))
     }
 }
@@ -1311,12 +1327,37 @@ private struct ArtworkSwipeGestureSurface: UIViewRepresentable {
     }
 }
 
-// MARK: - 全屏「封面流动」背景（参照 Coda `NowPlayingFluidBackground` 的 Metal 管线）
+// MARK: - 全屏「模糊封面 + 流光」背景（BetterLyrics 分层思路 + Metal 管线）
+//
+// 分层（参照 BetterLyrics「Lyrics Background」引擎）：
+//   ① Cover Overlay：当前封面高斯模糊后拉伸铺满整屏（「封面模糊图」底色）；
+//   ② Fluid Overlay：由封面主色（k-means 4 色）生成的动态流体渐变（FBM 域扭曲 + 正弦流带）；
+//   ③ Light Wave：在流体上叠加流动光影，并做屏幕空间抖动消除色带（Color Dithering）；
+//   ④ 统一压暗 + 底部 / 顶部 / 边缘渐隐，保证白色控件与状态栏可读。
+// 着色器数学移植自 BetterLyrics `FluidBackgroundEffect.cs`
+//   （https://github.com/jayfunc/BetterLyrics，GPL-3.0；其上注明源自
+//    Storyteller-Studios/Isolation 的 effect.hlsl）。仅个人使用，不再分发。
+// 整块视图在播放页里 `.ignoresSafeArea()` 铺满，含状态栏与底部安全区。
 
-/// 把当前封面高斯模糊后上传成一张 320px 纹理，交给片元着色器做缓慢自转、
-/// 折叠扭曲与漂移的多层采样。播放时以 30fps 流动、暂停时停在原地；
-/// 没有封面 / 无 Metal（模拟器）时退回深色渐变。整块视图 `.ignoresSafeArea()`
-/// 铺满到状态栏与底部，不会再出现顶部黑条或卡片缝隙。
+private struct OrbisFluidUniforms {
+    var size: SIMD2<Float> = .zero
+    var time: Float = 0
+    var blend: Float = 1
+    var fluidMix: Float = 0.60
+    var coverDim: Float = 0.58
+    var aspect: Float = 1
+    var previousAspect: Float = 1
+    var c1: SIMD4<Float> = SIMD4<Float>(0.20, 0.19, 0.24, 1)
+    var c2: SIMD4<Float> = SIMD4<Float>(0.28, 0.26, 0.33, 1)
+    var c3: SIMD4<Float> = SIMD4<Float>(0.38, 0.35, 0.44, 1)
+    var c4: SIMD4<Float> = SIMD4<Float>(0.50, 0.47, 0.56, 1)
+    var p1: SIMD4<Float> = SIMD4<Float>(0.20, 0.19, 0.24, 1)
+    var p2: SIMD4<Float> = SIMD4<Float>(0.28, 0.26, 0.33, 1)
+    var p3: SIMD4<Float> = SIMD4<Float>(0.38, 0.35, 0.44, 1)
+    var p4: SIMD4<Float> = SIMD4<Float>(0.50, 0.47, 0.56, 1)
+    var rnd: SIMD4<Float> = SIMD4<Float>(0, 0, 0, 0)
+}
+
 private struct OrbisFluidBackground: UIViewRepresentable {
     let artwork: UIImage?
     let playing: Bool
@@ -1341,13 +1382,13 @@ private struct OrbisFluidBackground: UIViewRepresentable {
 private final class OrbisFluidBackgroundView: UIView {
     private let fallback = CAGradientLayer()
     private var surface: CAMetalLayer?
-    private var renderer: OrbisArtworkFlowRenderer?
+    private var renderer: OrbisFluidRenderer?
     private var initialization: Task<Void, Never>?
     private var preparation: Task<Void, Never>?
     private var pendingArtwork: (image: CGImage, id: ObjectIdentifier)?
     private var artworkID: ObjectIdentifier?
-    private var currentTexture: MTLTexture?
-    private var previousTexture: MTLTexture?
+    private var currentAssets: OrbisFluidAssets?
+    private var previousAssets: OrbisFluidAssets?
     private var transitionStart: CFTimeInterval?
     private var isRunning = false
     private var reduceMotion = false
@@ -1355,10 +1396,11 @@ private final class OrbisFluidBackgroundView: UIView {
     private var lastTime: CFTimeInterval?
     private var link: CADisplayLink?
     private let linkTarget = OrbisFluidLinkTarget()
-    private let producer = OrbisArtworkFlowFrameProducer()
+    private let producer = OrbisFluidFrameProducer()
     private var needsFrame = false
-    /// 基础流速（Coda `FluidBackgroundMotion.flowRate`）
-    private static let flowRate: Double = 1.47
+    private var isTornDown = false
+    /// BetterLyrics 的 time 单位就是秒，这里 1 倍速流动
+    private static let flowRate: Double = 1.0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1386,8 +1428,8 @@ private final class OrbisFluidBackgroundView: UIView {
         )
         // 首次编译 Metal 管线耗时较长，放后台准备，完成后再挂上渲染层
         initialization = Task { [weak self] in
-            let renderer = await OrbisArtworkFlowRenderer.prepared()
-            guard !Task.isCancelled, let self, renderer.isAvailable else { return }
+            let renderer = await OrbisFluidRenderer.prepared()
+            guard !Task.isCancelled, let self, !self.isTornDown, renderer.isAvailable else { return }
             self.renderer = renderer
             let surface = CAMetalLayer()
             surface.device = renderer.device
@@ -1417,20 +1459,26 @@ private final class OrbisFluidBackgroundView: UIView {
         preparation?.cancel()
     }
 
+    /// 播放页关闭时（dismantleUIView）停掉显示链接、取消异步任务并摘掉渲染层，
+    /// 避免收回主页后残留的 CADisplayLink / Metal 提交拖慢主线程。
     func teardown() {
+        guard !isTornDown else { return }
+        isTornDown = true
         stopLink()
         initialization?.cancel()
         preparation?.cancel()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        surface?.isHidden = true
+        surface?.removeFromSuperlayer()
+        CATransaction.commit()
+        surface = nil
     }
 
     func update(artwork: UIImage?, playing: Bool, reduceMotion: Bool) {
-        isRunning = playing && !reduceMotion
+        guard !isTornDown else { return }
         self.reduceMotion = reduceMotion
-        if reduceMotion {
-            stopLink()
-            hideSurface()
-            return
-        }
+        isRunning = playing && !reduceMotion
         if let artwork, let cgImage = artwork.cgImage {
             let id = ObjectIdentifier(artwork)
             if id != artworkID {
@@ -1445,8 +1493,8 @@ private final class OrbisFluidBackgroundView: UIView {
             // 换到没有封面的歌：回到深色渐变，不残留上一首的封面
             artworkID = nil
             preparation?.cancel()
-            currentTexture = nil
-            previousTexture = nil
+            currentAssets = nil
+            previousAssets = nil
             transitionStart = nil
             hideSurface()
         }
@@ -1465,13 +1513,13 @@ private final class OrbisFluidBackgroundView: UIView {
         preparation?.cancel()
         guard let renderer else { return }
         preparation = Task { [weak self] in
-            let texture = await Task.detached(priority: .userInitiated) {
-                OrbisArtworkFlowPreparation.texture(image, renderer: renderer)
+            let assets = await Task.detached(priority: .userInitiated) {
+                OrbisFluidAssets.make(image: image, renderer: renderer)
             }.value
-            guard !Task.isCancelled, let self, self.artworkID == id, let texture else { return }
-            self.previousTexture = self.reduceMotion ? nil : self.currentTexture
-            self.currentTexture = texture
-            self.transitionStart = self.previousTexture == nil ? nil : CACurrentMediaTime()
+            guard !Task.isCancelled, let self, self.artworkID == id, let assets else { return }
+            self.previousAssets = self.reduceMotion ? nil : self.currentAssets
+            self.currentAssets = assets
+            self.transitionStart = self.previousAssets == nil ? nil : CACurrentMediaTime()
             self.needsFrame = true
             self.updateLink()
             self.drawFrame()
@@ -1481,7 +1529,7 @@ private final class OrbisFluidBackgroundView: UIView {
     // MARK: 显示链路
 
     private func updateLink() {
-        guard window != nil, surface != nil, currentTexture != nil, !reduceMotion else {
+        guard window != nil, surface != nil, currentAssets != nil, !reduceMotion else {
             stopLink()
             return
         }
@@ -1523,8 +1571,9 @@ private final class OrbisFluidBackgroundView: UIView {
     }
 
     private func drawFrame() {
+        guard !isTornDown else { return }
         guard UIApplication.shared.applicationState != .background else { return }
-        guard window != nil, let renderer, let surface, let currentTexture,
+        guard window != nil, let renderer, let surface, let assets = currentAssets,
               bounds.width > 0, bounds.height > 0 else { return }
         var blend: Float = 1
         if let start = transitionStart {
@@ -1532,27 +1581,35 @@ private final class OrbisFluidBackgroundView: UIView {
             blend = Float(raw * raw * (3 - 2 * raw))
             if raw >= 1 {
                 transitionStart = nil
-                previousTexture = nil
+                previousAssets = nil
             }
         }
-        let uniforms = OrbisArtworkFlowRenderer.Uniforms(
-            size: SIMD2<Float>(Float(bounds.width), Float(bounds.height)),
-            time: Float(flowTime),
-            darkness: 1,
-            blend: blend,
-            contrast: 0
-        )
+        let previous = previousAssets ?? assets
+        var uniforms = OrbisFluidUniforms()
+        uniforms.size = SIMD2<Float>(Float(bounds.width), Float(bounds.height))
+        uniforms.time = Float(flowTime)
+        uniforms.blend = blend
+        uniforms.aspect = assets.aspect
+        uniforms.previousAspect = previous.aspect
+        uniforms.c1 = assets.palette.0
+        uniforms.c2 = assets.palette.1
+        uniforms.c3 = assets.palette.2
+        uniforms.c4 = assets.palette.3
+        uniforms.p1 = previous.palette.0
+        uniforms.p2 = previous.palette.1
+        uniforms.p3 = previous.palette.2
+        uniforms.p4 = previous.palette.3
         if surface.isHidden {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             surface.isHidden = false
             CATransaction.commit()
         }
-        let frame = OrbisArtworkFlowFrameProducer.Frame(
+        let frame = OrbisFluidFrameProducer.Frame(
             surface: surface,
             renderer: renderer,
-            current: currentTexture,
-            previous: previousTexture,
+            current: assets.cover,
+            previous: previous.cover,
             uniforms: uniforms
         )
         needsFrame = !producer.submit { frame.draw() }
@@ -1603,31 +1660,224 @@ private final class OrbisFluidBackgroundView: UIView {
     }
 }
 
-/// Metal 管线（Coda `ArtworkFlowRenderer` 同款着色器与 Uniforms 布局）
-private final class OrbisArtworkFlowRenderer: @unchecked Sendable {
-    private static let preparation = Task.detached(priority: .userInitiated) { OrbisArtworkFlowRenderer() }
-    static func prepared() async -> OrbisArtworkFlowRenderer { await preparation.value }
+// MARK: - 背景素材（模糊封面纹理 + 4 色主色调色板）
+
+/// 一首歌的背景素材：模糊封面纹理（长边 ≤ 360px）+ 按亮度排序的 4 色主色
+private final class OrbisFluidAssets {
+    let cover: MTLTexture
+    let aspect: Float
+    let palette: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
+
+    init(cover: MTLTexture, aspect: Float, palette: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)) {
+        self.cover = cover
+        self.aspect = aspect
+        self.palette = palette
+    }
+
+    static func make(image: CGImage, renderer: OrbisFluidRenderer) -> OrbisFluidAssets? {
+        guard let device = renderer.device else { return nil }
+        let palette = OrbisFluidPalette.extract(from: image)
+        guard let texture = makeCoverTexture(image: image, device: device) else { return nil }
+        let aspect = Float(image.width) / Float(max(image.height, 1))
+        return OrbisFluidAssets(cover: texture, aspect: aspect, palette: palette)
+    }
+
+    private static let context = CIContext(options: [.cacheIntermediates: false])
+
+    /// Cover Overlay：长边 360px → 高斯模糊 16 → RGBA8 纹理（只算一次，不每帧模糊）
+    private static func makeCoverTexture(image: CGImage, device: MTLDevice) -> MTLTexture? {
+        let fit = min(1, 360 / CGFloat(max(image.width, image.height)))
+        let width = max(1, Int((CGFloat(image.width) * fit).rounded()))
+        let height = max(1, Int((CGFloat(image.height) * fit).rounded()))
+        let source = CIImage(cgImage: image).transformed(by: CGAffineTransform(
+            scaleX: CGFloat(width) / CGFloat(image.width),
+            y: CGFloat(height) / CGFloat(image.height)
+        ))
+        let blurred = source.clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 16.0])
+            .cropped(to: source.extent)
+        guard let blurredCG = context.createCGImage(blurred, from: CGRect(x: 0, y: 0, width: width, height: height)) else {
+            return nil
+        }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        descriptor.usage = [.shaderRead]
+        descriptor.storageMode = .shared
+        guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+        let rowBytes = width * 4
+        var pixels = [UInt8](repeating: 0, count: rowBytes * height)
+        let drawn: Bool = pixels.withUnsafeMutableBytes { raw -> Bool in
+            guard let address = raw.baseAddress,
+                  let ctx = CGContext(
+                      data: address,
+                      width: width,
+                      height: height,
+                      bitsPerComponent: 8,
+                      bytesPerRow: rowBytes,
+                      space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  ) else { return false }
+            ctx.interpolationQuality = .medium
+            ctx.draw(blurredCG, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+        pixels.withUnsafeBytes { raw in
+            guard let address = raw.baseAddress else { return }
+            texture.replace(
+                region: MTLRegionMake2D(0, 0, width, height),
+                mipmapLevel: 0,
+                withBytes: address,
+                bytesPerRow: rowBytes
+            )
+        }
+        return texture
+    }
+}
+
+/// 封面主色提取：48×48 采样 + k-means(k=4) → 按亮度排序 → 提饱和 / 抬亮度
+private enum OrbisFluidPalette {
+    private static let sampleSide = 48
+
+    static func extract(from image: CGImage) -> (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) {
+        let fallback: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) = (
+            SIMD4<Float>(0.16, 0.15, 0.20, 1),
+            SIMD4<Float>(0.24, 0.22, 0.30, 1),
+            SIMD4<Float>(0.36, 0.33, 0.42, 1),
+            SIMD4<Float>(0.52, 0.48, 0.58, 1)
+        )
+        guard let sampled = downsample(image), sampled.1 > 16 else { return fallback }
+        let samples = sampled.0
+        let count = sampled.1
+        // 初始质心：按亮度分位取 4 个像素
+        let sorted = samples.sorted { luminance($0) < luminance($1) }
+        var centers = [
+            sorted[count / 8],
+            sorted[count * 3 / 8],
+            sorted[count * 5 / 8],
+            sorted[count * 7 / 8]
+        ]
+        for _ in 0..<8 {
+            var sums = [SIMD3<Float>](repeating: .zero, count: 4)
+            var counts = [Float](repeating: 0, count: 4)
+            for i in 0..<count {
+                let p = samples[i]
+                var best = 0
+                var bestD = Float.greatestFiniteMagnitude
+                for k in 0..<4 {
+                    let d = centers[k] - p
+                    let dist = d.x * d.x + d.y * d.y + d.z * d.z
+                    if dist < bestD {
+                        bestD = dist
+                        best = k
+                    }
+                }
+                sums[best] += p
+                counts[best] += 1
+            }
+            for k in 0..<4 where counts[k] > 0 {
+                centers[k] = sums[k] / counts[k]
+            }
+        }
+        let polished = centers
+            .sorted { luminance($0) < luminance($1) }
+            .map { boost($0) }
+        return (
+            SIMD4<Float>(polished[0].x, polished[0].y, polished[0].z, 1),
+            SIMD4<Float>(polished[1].x, polished[1].y, polished[1].z, 1),
+            SIMD4<Float>(polished[2].x, polished[2].y, polished[2].z, 1),
+            SIMD4<Float>(polished[3].x, polished[3].y, polished[3].z, 1)
+        )
+    }
+
+    private static func luminance(_ c: SIMD3<Float>) -> Float {
+        0.299 * c.x + 0.587 * c.y + 0.114 * c.z
+    }
+
+    /// 提饱和 + 抬亮度，避免灰暗封面出不来流光色
+    private static func boost(_ c: SIMD3<Float>) -> SIMD3<Float> {
+        let maxC = max(c.x, max(c.y, c.z))
+        let minC = min(c.x, min(c.y, c.z))
+        var s: Float = maxC > 0.0001 ? (maxC - minC) / maxC : 0
+        var h: Float = 0
+        if maxC - minC > 0.0001 {
+            if maxC == c.x {
+                h = (c.y - c.z) / (maxC - minC)
+            } else if maxC == c.y {
+                h = 2 + (c.z - c.x) / (maxC - minC)
+            } else {
+                h = 4 + (c.x - c.y) / (maxC - minC)
+            }
+            h /= 6
+            if h < 0 { h += 1 }
+        }
+        s = min(1, s * 1.25 + 0.10)
+        let v = min(0.90, max(0.24, maxC * 1.10 + 0.05))
+        let i = (h * 6).rounded(.down)
+        let f = h * 6 - i
+        let p = v * (1 - s)
+        let q = v * (1 - f * s)
+        let t = v * (1 - (1 - f) * s)
+        switch Int(i) % 6 {
+        case 0: return SIMD3<Float>(v, t, p)
+        case 1: return SIMD3<Float>(q, v, p)
+        case 2: return SIMD3<Float>(p, v, t)
+        case 3: return SIMD3<Float>(p, q, v)
+        case 4: return SIMD3<Float>(t, p, v)
+        default: return SIMD3<Float>(v, p, q)
+        }
+    }
+
+    private static func downsample(_ image: CGImage) -> ([SIMD3<Float>], Int)? {
+        let side = sampleSide
+        let rowBytes = side * 4
+        var pixels = [UInt8](repeating: 0, count: rowBytes * side)
+        let drawn: Bool = pixels.withUnsafeMutableBytes { raw -> Bool in
+            guard let address = raw.baseAddress,
+                  let ctx = CGContext(
+                      data: address,
+                      width: side,
+                      height: side,
+                      bitsPerComponent: 8,
+                      bytesPerRow: rowBytes,
+                      space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  ) else { return false }
+            ctx.interpolationQuality = .low
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        guard drawn else { return nil }
+        var samples: [SIMD3<Float>] = []
+        samples.reserveCapacity(side * side)
+        for i in 0..<(side * side) {
+            let o = i * 4
+            let a = Float(pixels[o + 3]) / 255
+            if a < 0.05 { continue }
+            samples.append(SIMD3<Float>(
+                Float(pixels[o]) / 255,
+                Float(pixels[o + 1]) / 255,
+                Float(pixels[o + 2]) / 255
+            ))
+        }
+        guard samples.count > 16 else { return nil }
+        return (samples, samples.count)
+    }
+}
+
+/// Metal 管线：BetterLyrics 流光着色器（MSL 移植）——Uniforms 布局与 MSL 结构体逐字段对齐
+private final class OrbisFluidRenderer: @unchecked Sendable {
+    private static let preparation = Task.detached(priority: .userInitiated) { OrbisFluidRenderer() }
+    static func prepared() async -> OrbisFluidRenderer { await preparation.value }
 
     let device: MTLDevice?
     let queue: MTLCommandQueue?
     private let pipeline: MTLRenderPipelineState?
     private let slots = DispatchSemaphore(value: 3)
-
-    /// 与 MSL `Uniforms` 一一对应（SIMD4 字段 16 字节对齐）
-    struct Uniforms {
-        var size: SIMD2<Float>
-        var time: Float
-        var darkness: Float
-        var blend: Float
-        var contrast: Float
-        var energy: Float = 0
-        var pulse: Float = 0
-        var bandsLow: SIMD4<Float> = .zero
-        var bandsHigh: SIMD4<Float> = .zero
-        var melodyPulse: Float = 0
-        var melody: Float = 0
-        var detail: Float = 0
-    }
 
     private init() {
         let device = MTLCreateSystemDefaultDevice()
@@ -1636,8 +1886,8 @@ private final class OrbisArtworkFlowRenderer: @unchecked Sendable {
         do {
             let library = try device?.makeLibrary(source: Self.shader, options: nil)
             let descriptor = MTLRenderPipelineDescriptor()
-            descriptor.vertexFunction = library?.makeFunction(name: "artworkFlowVertex")
-            descriptor.fragmentFunction = library?.makeFunction(name: "artworkFlowFragment")
+            descriptor.vertexFunction = library?.makeFunction(name: "orbisFluidVertex")
+            descriptor.fragmentFunction = library?.makeFunction(name: "orbisFluidFragment")
             descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
             pipeline = try device?.makeRenderPipelineState(descriptor: descriptor)
         } catch {
@@ -1649,7 +1899,7 @@ private final class OrbisArtworkFlowRenderer: @unchecked Sendable {
 
     @discardableResult
     func render(target: MTLTexture, current: MTLTexture, previous: MTLTexture?,
-                uniforms: Uniforms, drawable: CAMetalDrawable? = nil) -> MTLCommandBuffer? {
+                uniforms: OrbisFluidUniforms, drawable: CAMetalDrawable? = nil) -> MTLCommandBuffer? {
         guard let pipeline, let queue, slots.wait(timeout: .now()) == .success else { return nil }
         guard let command = queue.makeCommandBuffer() else { slots.signal(); return nil }
         let pass = MTLRenderPassDescriptor()
@@ -1662,7 +1912,7 @@ private final class OrbisArtworkFlowRenderer: @unchecked Sendable {
         }
         var uniforms = uniforms
         encoder.setRenderPipelineState(pipeline)
-        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<OrbisFluidUniforms>.stride, index: 0)
         encoder.setFragmentTexture(current, index: 0)
         encoder.setFragmentTexture(previous ?? current, index: 1)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
@@ -1677,239 +1927,173 @@ private final class OrbisArtworkFlowRenderer: @unchecked Sendable {
     private static let shader = """
     #include <metal_stdlib>
     using namespace metal;
+
     struct Vertex { float4 position [[position]]; float2 uv; };
+
     struct Uniforms {
         float2 size;
-        float time, darkness, blend, contrast, energy, pulse;
-        float4 bandsLow, bandsHigh;
-        float melodyPulse, melody, detail;
+        float time, blend, fluidMix, coverDim, aspect, previousAspect;
+        float4 c1, c2, c3, c4;
+        float4 p1, p2, p3, p4;
+        float4 rnd;
     };
-    vertex Vertex artworkFlowVertex(uint id [[vertex_id]]) {
+
+    vertex Vertex orbisFluidVertex(uint id [[vertex_id]]) {
         float2 p = float2((id << 1) & 2, id & 2);
         return { float4(p * 2.0 - 1.0, 0.0, 1.0), float2(p.x, 1.0 - p.y) };
     }
-    float2 rotatePoint(float2 p, float angle) {
-        float s = sin(angle), c = cos(angle);
-        return float2(c * p.x + s * p.y, c * p.y - s * p.x);
+
+    float2 orbisRotate(float2 p, float a) {
+        float s = sin(a), c = cos(a);
+        return float2(p.x * c - p.y * s, p.x * s + p.y * c);
     }
-    // The kick and bass, already eased by the motion model, give the whole
-    // picture a swell. It rises over a beat, never in a single frame.
-    float lowSwell(constant Uniforms &u) {
-        return u.bandsLow.x * 0.6 + u.bandsLow.y * 0.4;
+
+    float2 orbisHash(float2 p) {
+        p = float2(dot(p, float2(2127.1, 81.17)), dot(p, float2(1269.5, 283.37)));
+        return fract(sin(p) * 43758.5453);
     }
-    /// The colours come only from here: the original design's free-rotating
-    /// cover layers. Bands never tint or lighten them, they only bend them.
-    float3 coverLayers(texture2d<float> image, float2 uv, constant Uniforms &u) {
-        constexpr sampler sampling(coord::normalized, address::clamp_to_edge, filter::linear);
-        float2 point = (uv - 0.5) * u.size;
-        float side = max(u.size.x, u.size.y);
-        float t = u.time;
-        float zoom = 1.0 + u.energy * 0.02 + lowSwell(u) * 0.053 + u.pulse * 0.06 + u.melodyPulse * 0.03;
-        // Independent, slow rotations reveal several regions of the same cover.
-        // The diagonal-sized base never exposes a corner in either orientation.
-        float2 base = rotatePoint(point, t * 0.065) / (length(u.size) * zoom) + 0.5;
-        float3 color = image.sample(sampling, base).rgb;
-        for (uint i = 1; i < 3; ++i) {
-            float angle = i == 1 ? -t * 0.085 + 1.7 : t * 0.055 + 3.8;
-            float2 offset = i == 1 ? float2(-0.36, -0.27) : float2(0.32, 0.30);
-            offset += float2(sin(t * 0.09 + i), cos(t * 0.07 + i)) * (0.12 + u.melody * 0.045);
-            float2 sampleUV = rotatePoint(point / (side * zoom) - offset, angle) + 0.5;
-            float edge = min(min(sampleUV.x, sampleUV.y), min(1.0 - sampleUV.x, 1.0 - sampleUV.y));
-            float alpha = smoothstep(0.0, 0.24, edge) * 0.78;
-            color = mix(color, image.sample(sampling, sampleUV).rgb, alpha);
-        }
-        return color;
+
+    float orbisNoise(float2 p) {
+        float2 i = floor(p);
+        float2 f = fract(p);
+        float2 u = f * f * (3.0 - 2.0 * f);
+        float a = dot(-1.0 + 2.0 * orbisHash(i + float2(0.0, 0.0)), f - float2(0.0, 0.0));
+        float b = dot(-1.0 + 2.0 * orbisHash(i + float2(1.0, 0.0)), f - float2(1.0, 0.0));
+        float c = dot(-1.0 + 2.0 * orbisHash(i + float2(0.0, 1.0)), f - float2(0.0, 1.0));
+        float d = dot(-1.0 + 2.0 * orbisHash(i + float2(1.0, 1.0)), f - float2(1.0, 1.0));
+        float n = mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+        return 0.5 + 0.5 * n;
     }
-    // One soft lens per background band. Low bands are large and near the
-    // bottom, high bands small and near the top. A band moves its region purely
-    // through shape: the artwork under it magnifies, twists and stretches along
-    // an ellipse while the lens drifts outward. With every band at rest the
-    // picture is exactly the original artwork flow.
-    constant float2 spotHome[6] = {
-        float2(0.24, 0.82), float2(0.78, 0.76), float2(0.30, 0.48),
-        float2(0.72, 0.42), float2(0.46, 0.20), float2(0.82, 0.14)
-    };
-    constant float spotRadius[6] = { 0.60, 0.54, 0.46, 0.42, 0.37, 0.32 };
-    /// How strongly each band magnifies the artwork under its lens.
-    constant float spotLens[6] = { 0.413, 0.387, 0.333, 0.32, 0.307, 0.307 };
-    /// How far each band twists it, in radians, alternating direction.
-    constant float spotTwist[6] = { 0.336, -0.304, 0.288, -0.288, 0.304, -0.32 };
-    float spotLevel(uint i, constant Uniforms &u) {
-        return i < 4 ? u.bandsLow[i] : u.bandsHigh[i - 4];
+
+    float orbisDescendingSmooth(float edge0, float edge1, float x) {
+        float t = saturate((x - edge0) / (edge1 - edge0));
+        return t * t * (3.0 - 2.0 * t);
     }
-    float2 spotCenter(uint i, float level, constant Uniforms &u) {
-        float phase = float(i) * 1.7;
-        float2 outward = normalize(spotHome[i] - 0.5);
-        return spotHome[i] + float2(sin(u.time * 0.07 + phase), cos(u.time * 0.06 + phase * 1.3)) * 0.07
-            + outward * level * 0.12;
+
+    float3 orbisHsv2Rgb(float3 c) {
+        float4 K = float4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+        float3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+        return c.z * mix(K.xxx, saturate(p - K.xxx), c.y);
     }
-    float2 spotLensUV(float2 screenUV, constant Uniforms &u) {
-        float2 aspect = u.size / min(u.size.x, u.size.y);
-        float2 shift = float2(0.0);
-        float pull = 0.0;
-        for (uint i = 0; i < 6; ++i) {
-            float level = spotLevel(i, u);
-            if (level < 0.001) continue;
-            float2 delta = (screenUV - spotCenter(i, level, u)) * aspect;
-            // Stretched along a slowly turning axis: a loud band bends an ellipse.
-            float2 local = rotatePoint(delta, u.time * 0.05 + float(i) * 1.1);
-            local *= float2(1.0 / (1.0 + level * 0.60), 1.0 + level * 0.20);
-            float radius = spotRadius[i] * (0.9 + level * 0.15);
-            float falloff = exp(-dot(local, local) / (radius * radius)) * level;
-            float2 twisted = rotatePoint(delta, spotTwist[i] * falloff);
-            float weight = falloff * spotLens[i];
-            shift += (twisted * (1.0 - weight) - delta) / aspect;
-            pull += weight;
-        }
-        // Where loud lenses overlap, cap the combined pull so the artwork never
-        // folds over itself; it only magnifies harder.
-        return screenUV + shift * min(1.0, 0.44 / max(pull, 0.001));
+
+    float3 orbisRgb2Hsv(float3 c) {
+        float4 K = float4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+        float4 p = mix(float4(c.b, c.g, K.w, K.z), float4(c.g, c.b, K.x, K.y), step(c.b, c.g));
+        float4 q = mix(float4(p.x, p.y, p.w, c.r), float4(c.r, p.y, p.z, p.x), step(p.x, c.r));
+        float d = q.x - min(q.w, q.y);
+        float e = 1.0e-10;
+        return float3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
     }
-    float3 artworkComposition(texture2d<float> image, float2 lensUV, float2 flowUV, constant Uniforms &u) {
-        constexpr sampler sampling(coord::normalized, address::clamp_to_edge, filter::linear);
-        float3 flow = coverLayers(image, flowUV, u);
-        // Drift and tilt the softened cover without warping its large shapes.
-        float2 imageSize = float2(image.get_width(), image.get_height());
-        float shortSide = min(u.size.x, u.size.y);
-        float2 motifSize = imageSize / max(imageSize.x, imageSize.y) * shortSide * 1.42;
-        float wide = smoothstep(1.0, 1.6, u.size.x / u.size.y);
-        float2 center = float2(mix(0.5, 0.65, wide), 0.48);
-        float t = u.time;
-        float2 drift = float2(sin(t * 0.27) * 0.085, sin(t * 0.21) * 0.055) * shortSide;
-        float tilt = sin(t * 0.19) * 0.11;
-        float breathing = 1.0 + u.energy * 0.013 + lowSwell(u) * 0.06 + u.pulse * 0.027;
-        float2 point = (lensUV - center) * u.size - drift;
-        float2 motifUV = rotatePoint(point, tilt) / (motifSize * breathing) + 0.5;
-        // Feather the cover into the moving colors so its rectangular edge disappears.
-        float2 margin = min(motifUV, 1.0 - motifUV);
-        float2 feather = smoothstep(float2(0.0), float2(0.18), margin);
-        return mix(flow, image.sample(sampling, motifUV).rgb, 0.54 * feather.x * feather.y);
+
+    float orbisRemapTri(float v) {
+        float o = v * 2.0 - 1.0;
+        float r = o / sqrt(max(abs(o), 1.0e-6));
+        r = max(-1.0, r);
+        return r - sign(o) + 0.5;
     }
-    fragment float4 artworkFlowFragment(Vertex v [[stage_in]],
-        constant Uniforms &u [[buffer(0)]], texture2d<float> current [[texture(0)]],
+
+    float3 orbisDither(float2 pos, float t) {
+        float dotValue = dot(float2(131.0, 312.0), pos + float2(t, t));
+        float3 v = fract(float3(dotValue, dotValue, dotValue) / float3(103.0, 71.0, 97.0));
+        return float3(orbisRemapTri(v.x), orbisRemapTri(v.y), orbisRemapTri(v.z)) / 32.0;
+    }
+
+    float3 orbisLightWave(float3 input, float2 uv, float t, float rnd1, float rnd2, float rnd3) {
+        float3 hsv = orbisRgb2Hsv(input);
+        float2 p = -1.0 + 1.5 * uv;
+        float tt = t / 5.0;
+        float x = p.x;
+        float y = p.y;
+        float mov0 = x + y + cos(sin(tt) * 2.0) * 100.0 + sin(x / 100.0) * 1000.0;
+        float mov1 = y / 0.3 + tt;
+        float mov2 = x / 0.2;
+        float c1 = sin(mov1 + tt + rnd1) / 2.0 + mov2 / 2.0 - mov1 - mov2 + tt;
+        float c2 = cos(c1 + sin(mov0 / 1000.0 + tt - rnd2) + sin(y / 40.0 + tt + rnd3) + sin((x + y) / 100.0) * 3.0);
+        float c3 = abs(sin(c2 + cos(mov1 + mov2 + c2) + cos(mov2) + sin(x / 1000.0)));
+        float h = mix(hsv.x * 0.95, hsv.x, abs(c2));
+        float s = mix(hsv.y, hsv.y * 0.85, c3);
+        float v = mix(hsv.z, hsv.z * 0.85, c3);
+        return orbisHsv2Rgb(float3(h, s, v));
+    }
+
+    float3 orbisFluid(float2 uv, float t, float4 c1, float4 c2, float4 c3, float4 c4,
+                      float rnd1, float rnd2, float rnd3) {
+        float2 tuv = uv - 0.5;
+        float degree = orbisNoise(float2(t * 0.1, tuv.x * tuv.y));
+        tuv = orbisRotate(tuv, radians((degree - 0.5) * 720.0 + 180.0));
+        float frequency = 5.0;
+        float amplitude = 25.0;
+        float speed = t * 0.75;
+        tuv.x += sin(tuv.y * frequency + speed) / amplitude;
+        tuv.y += sin(tuv.x * frequency * 1.5 + speed) / (amplitude * 0.5);
+        float rotatedX = orbisRotate(tuv, radians(-5.0)).x;
+        float s1 = smoothstep(-0.3, 0.2, rotatedX);
+        float3 layer1 = mix(c1.rgb, c2.rgb, s1);
+        float3 layer2 = mix(c3.rgb, c4.rgb, s1);
+        float s2 = orbisDescendingSmooth(0.5, -0.3, tuv.y);
+        float3 comp = mix(layer1, layer2, s2);
+        return saturate(orbisLightWave(comp, uv, t, rnd1, rnd2, rnd3));
+    }
+
+    float3 orbisCompose(float2 uv, constant Uniforms &u, texture2d<float> cover,
+                        float4 c1, float4 c2, float4 c3, float4 c4) {
+        constexpr sampler coverSampler(coord::normalized, address::clamp_to_edge, filter::linear);
+        // Cover Overlay：模糊封面拉伸铺满（BetterLyrics 同款），再与流体层按比例混合
+        float3 base = cover.sample(coverSampler, uv).rgb * u.coverDim;
+        float3 fluid = orbisFluid(uv, u.time, c1, c2, c3, c4, u.rnd.x, u.rnd.y, u.rnd.z);
+        return mix(base, fluid, u.fluidMix);
+    }
+
+    fragment float4 orbisFluidFragment(Vertex v [[stage_in]],
+        constant Uniforms &u [[buffer(0)]],
+        texture2d<float> current [[texture(0)]],
         texture2d<float> previous [[texture(1)]]) {
-        // The band lenses bend both the flowing layers and the motif. Shading
-        // below keeps using the unbent screen position, so it never pumps.
-        float2 lensUV = spotLensUV(v.uv, u);
-        float2 uv = lensUV;
-        float2 p = uv - 0.5;
-        float t = u.time;
-        // A continuous warp stretches the cover into broad folds at a steady
-        // pace; the slow overall energy and the eased low end deepen it.
-        // Kicks and melodic notes fold at about 60% of the original accents'
-        // strength, eased by the motion model.
-        float fold = 0.065 + u.energy * 0.02 + lowSwell(u) * 0.08
-            + u.pulse * 0.06 + u.melody * 0.04 + u.melodyPulse * 0.028;
-        // Treble adds a small local ripple, never whole-surface expansion.
-        uv += float2(sin(p.y * 7.0 + t * 0.31), cos(p.x * 6.0 - t * 0.27)) * (u.detail * 0.008);
-        uv += float2(sin(p.y * 4.8 + t * 0.13), cos(p.x * 4.1 - t * 0.11)) * fold;
-        uv = rotatePoint(uv - 0.5, sin(t * 0.10) * 0.13 + u.pulse * 0.04) * 0.84 + 0.5;
-        float3 color;
-        if (u.blend >= 0.999) color = artworkComposition(current, lensUV, uv, u);
-        else if (u.blend <= 0.001) color = artworkComposition(previous, lensUV, uv, u);
-        else color = mix(artworkComposition(previous, lensUV, uv, u),
-                         artworkComposition(current, lensUV, uv, u), u.blend);
-        float luminance = dot(color, float3(0.299, 0.587, 0.114));
-        color = clamp(luminance + (color - luminance) * 1.65, 0.0, 1.0);
-        // The system appearance controls brightness, keeping the cover's hue.
-        color *= mix(0.98, 0.73, u.darkness);
-        // Compress near-white covers to leave room for the white player chrome.
+        float2 uv = v.uv;
+        float3 cur = orbisCompose(uv, u, current, u.c1, u.c2, u.c3, u.c4);
+        float3 color = cur;
+        if (u.blend < 0.999) {
+            float3 prev = orbisCompose(uv, u, previous, u.p1, u.p2, u.p3, u.p4);
+            color = mix(prev, cur, clamp(u.blend, 0.0, 1.0));
+        }
+        // BetterLyrics 屏幕空间抖动：消除渐变色带
+        color = saturate(color + orbisDither(v.position.xy, u.time));
+        // 白色控件可读性：限制高光峰值
         float peak = max(color.r, max(color.g, color.b));
         float brightness = dot(color, float3(0.299, 0.587, 0.114));
-        // In light appearance a saturated channel can stay brighter than a near-white region.
-        float colorAllowance = 0.65 * (1.0 - u.darkness) * (1.0 - u.contrast);
-        float highlight = mix(peak, brightness, colorAllowance);
-        float ceiling = mix(0.80, 0.68, u.darkness) - u.contrast * 0.10;
+        float highlight = mix(peak, brightness, 0.18);
+        float ceiling = 0.66;
         color *= min(1.0, ceiling / max(highlight, 0.001));
-        float lightBottomShade = smoothstep(0.55, 1.0, v.uv.y) * 0.05;
-        float darkBottomShade = smoothstep(0.15, 1.0, v.uv.y) * 0.14;
-        float bottomShade = mix(lightBottomShade, darkBottomShade, u.darkness);
-        float edgeShade = smoothstep(0.28, 0.75, length(v.uv - 0.5)) * (0.10 * u.darkness);
-        color *= 1.0 - bottomShade - edgeShade - u.contrast * 0.10;
-        // Break up 8-bit output bands after all grading/shading. Screen-space
-        // noise stays fixed when paused/reduced-motion and never flickers with time.
-        float noise = fract(52.9829189 * fract(dot(v.position.xy,
-            float2(0.06711056, 0.00583715)))) - 0.5;
-        color = clamp(max(color, 0.015) + noise / 255.0, 0.0, 1.0);
+        // 底部 / 顶部（状态栏后）/ 边缘渐隐
+        float bottomShade = smoothstep(0.30, 1.0, v.uv.y) * 0.38;
+        float topShade = orbisDescendingSmooth(0.22, 0.0, v.uv.y) * 0.18;
+        float edgeShade = smoothstep(0.30, 0.78, length(v.uv - 0.5)) * 0.16;
+        color *= max(0.0, 1.0 - bottomShade - topShade - edgeShade);
+        // 量化前的细噪点，防 8bit 色带（暂停 / 减弱动效时屏幕空间噪声保持静止）
+        float noise = fract(52.9829189 * fract(dot(v.position.xy, float2(0.06711056, 0.00583715)))) - 0.5;
+        color = clamp(max(color, 0.012) + noise / 255.0, 0.0, 1.0);
         return float4(color, 1.0);
     }
     """
 }
 
-/// 把封面模糊成最长边 320px 的半浮点纹理（只做一次，不每帧模糊）
-private enum OrbisArtworkFlowPreparation {
-    private static let context = CIContext(options: [
-        .cacheIntermediates: false,
-        .workingFormat: CIFormat.RGBAh.rawValue
-    ])
-
-    private static func softenedImage(_ image: CGImage) -> CIImage {
-        let fit = min(1, 320 / CGFloat(max(image.width, image.height)))
-        let width = max(1, (CGFloat(image.width) * fit).rounded())
-        let height = max(1, (CGFloat(image.height) * fit).rounded())
-        let source = CIImage(cgImage: image).transformed(by: CGAffineTransform(
-            scaleX: width / CGFloat(image.width),
-            y: height / CGFloat(image.height)
-        ))
-        return source.clampedToExtent()
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 14.0])
-            .cropped(to: source.extent)
-    }
-
-    static func texture(_ image: CGImage, renderer: OrbisArtworkFlowRenderer) -> MTLTexture? {
-        guard let device = renderer.device else { return nil }
-        let softened = softenedImage(image)
-        let width = max(1, Int(ceil(softened.extent.width)))
-        let height = max(1, Int(ceil(softened.extent.height)))
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba16Float,
-            width: width,
-            height: height,
-            mipmapped: false
-        )
-        descriptor.usage = [.shaderRead]
-        descriptor.storageMode = .shared
-        guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
-        let rowBytes = width * 8
-        var pixels = [UInt16](repeating: 0, count: width * height * 4)
-        pixels.withUnsafeMutableBytes { bytes in
-            guard let address = bytes.baseAddress else { return }
-            context.render(
-                softened,
-                toBitmap: address,
-                rowBytes: rowBytes,
-                bounds: CGRect(x: 0, y: 0, width: width, height: height),
-                format: .RGBAh,
-                colorSpace: CGColorSpace(name: CGColorSpace.sRGB)
-            )
-            texture.replace(
-                region: MTLRegionMake2D(0, 0, width, height),
-                mipmapLevel: 0,
-                withBytes: address,
-                bytesPerRow: rowBytes
-            )
-        }
-        return texture
-    }
-}
-
 /// 渲染在独立串行队列上做，永远不排队过期帧、不在主线程等 nextDrawable
-private final class OrbisArtworkFlowFrameProducer: @unchecked Sendable {
+private final class OrbisFluidFrameProducer: @unchecked Sendable {
     struct Frame: @unchecked Sendable {
         let surface: CAMetalLayer
-        let renderer: OrbisArtworkFlowRenderer
+        let renderer: OrbisFluidRenderer
         let current: MTLTexture
         let previous: MTLTexture?
-        let uniforms: OrbisArtworkFlowRenderer.Uniforms
+        let uniforms: OrbisFluidUniforms
 
         func draw() {
+            guard surface.superlayer != nil else { return }
             guard let drawable = surface.nextDrawable() else { return }
             renderer.render(target: drawable.texture, current: current, previous: previous,
                             uniforms: uniforms, drawable: drawable)
         }
     }
 
-    private let queue = DispatchQueue(label: "orbis.artwork-flow", qos: .userInitiated,
+    private let queue = DispatchQueue(label: "orbis.fluid-background", qos: .userInitiated,
                                       autoreleaseFrequency: .workItem)
     private let available = DispatchSemaphore(value: 1)
 
