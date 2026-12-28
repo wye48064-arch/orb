@@ -80,6 +80,12 @@ struct UnifiedSearchView: View {
         .onChange(of: query) { newValue in
             handleQueryChange(newValue)
         }
+        .onAppear {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && !didSearch && !searching {
+                runSearch()
+            }
+        }
         .onDisappear {
             searchTask?.cancel()
             searchTask = nil
