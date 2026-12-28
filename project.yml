@@ -7,11 +7,17 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
+packages:
+  AudioStreaming:
+    url: https://github.com/dimitris-c/AudioStreaming.git
+    exactVersion: 1.5.1
 targets:
   OrbisClone:
     type: application
     platform: iOS
     deploymentTarget: "16.0"
+    dependencies:
+      - package: AudioStreaming
     sources:
       - path: OrbisClone
         excludes:
@@ -28,4 +34,4 @@ targets:
         CODE_SIGN_STYLE: Automatic
         ENABLE_PREVIEWS: YES
         MARKETING_VERSION: "1.4.0"
-        CURRENT_PROJECT_VERSION: "16"
+        CURRENT_PROJECT_VERSION: "17"
