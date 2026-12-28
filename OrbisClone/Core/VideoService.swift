@@ -430,7 +430,7 @@ enum TMDBService {
             sourceName: sourceName,
             vodId: "tmdb-\(mt)-\(id)",
             title: title,
-            poster: imageURL(pp, size: "w500"),
+            poster: imageURL(pp, size: "w780"),
             remark: "",
             year: year,
             area: "",

@@ -134,7 +134,7 @@ struct VideoLibraryView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let heroH = max(480, geo.size.height * 0.72)
+            let heroH = max(430, geo.size.height * 0.67)
             ZStack(alignment: .top) {
                 heroBackdropLayer(width: geo.size.width, height: geo.size.height + 140)
 
@@ -827,7 +827,8 @@ struct VideoHeroSlide: View {
     }
 
     private var artURL: String {
-        brief.backdrop.isEmpty ? brief.poster : brief.backdrop
+        // 竖版海报与全屏 2:3 比例几乎一致，裁切最少，沉浸感接近 WeBox 的整屏主视觉
+        brief.poster.isEmpty ? brief.backdrop : brief.poster
     }
 
     var body: some View {
