@@ -203,19 +203,9 @@ struct SettingsView: View {
 
     private var navigationSection: some View {
         groupCard("导航与底栏", icon: "rectangle.bottomthird.inset.filled") {
-            toggleRow("底栏滚动自动收起", "向下滑动时缩成当前页面小胶囊，向上滑动或点按展开", isOn: Binding(
+            toggleRow("底栏滚动自动收起", "iOS 26 起底栏由系统原生 Liquid Glass TabView 提供：开启后向下滚动自动收起，向上滚动展开", isOn: Binding(
                 get: { store.state.tabBarAutoCollapse },
                 set: { store.state.tabBarAutoCollapse = $0 }
-            ))
-            Divider().background(pal.line)
-            toggleRow("底栏显示文字", "关闭后底栏只显示图标，更紧凑", isOn: Binding(
-                get: { store.state.tabBarShowLabels },
-                set: { store.state.tabBarShowLabels = $0 }
-            ))
-            Divider().background(pal.line)
-            toggleRow("底栏液态玻璃", "关闭后使用纯色不透明底栏", isOn: Binding(
-                get: { store.state.tabBarGlass },
-                set: { store.state.tabBarGlass = $0 }
             ))
             Divider().background(pal.line)
             toggleRow("隐藏迷你播放条", "关闭底部迷你播放条；音乐仍会继续播放", isOn: Binding(
@@ -223,7 +213,7 @@ struct SettingsView: View {
                 set: { store.state.hideMiniPlayer = $0 }
             ))
             Divider().background(pal.line)
-            toggleRow("记住上次停留的标签", "重新打开 App 时回到上次的书库 / 音库 / 影库", isOn: Binding(
+            toggleRow("记住上次停留的标签", "重新打开 App 时回到上次的首页 / 资源库 / 记录 / 设置", isOn: Binding(
                 get: { store.state.rememberLastTab },
                 set: { store.state.rememberLastTab = $0 }
             ))
@@ -635,7 +625,7 @@ struct SettingsView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(pal.ink)
                 Spacer()
-                Text("v1.3.2")
+                Text("v1.4.0")
                     .font(.system(size: 12))
                     .foregroundColor(pal.sub)
             }

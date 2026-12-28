@@ -4,154 +4,196 @@ struct BookRef: Identifiable {
     let id: String
 }
 
-// MARK: - 根视图（底部导航 + 迷你播放条 + 全局提示）
+// MARK: - 根视图（系统原生 TabView · 4 Tab + 搜索 Tab）
 
-enum OrbisTabs {
-    /// 参考 iOS 26 系统 Tab Bar / WeBox 底栏：标签数 ≤ 5，图标使用 SF Symbols，设置作为独立一级入口
-    static let items: [(title: String, icon: String)] = [
-        ("主页", "house.fill"),
-        ("书库", "books.vertical.fill"),
-        ("音库", "music.note"),
-        ("影库", "play.rectangle.fill"),
-        ("设置", "gearshape.fill")
-    ]
+/// 一级导航：首页 / 资源库 / 记录 / 设置 + 独立搜索 Tab。
+/// rawValue 与 AppState.lastTab 兼容；搜索不写入持久化记录。
+enum OrbisTab: Int, Hashable, CaseIterable {
+    case home = 0
+    case library = 1
+    case records = 2
+    case settings = 3
+    case search = 4
+}
+
+enum ResourceSection: String, Identifiable {
+    case books
+    case audio
+    case video
+
+    var id: String { rawValue }
 }
 
 struct HomeView: View {
     @EnvironmentObject var store: AppStore
     @EnvironmentObject var player: AudioPlayer
-    @State private var tab: Int = 0
+    @State private var tab: OrbisTab = .home
+    @State private var searchQuery = ""
     @State private var showNow = false
-    @State private var showGlobalSearch = false
-    @State private var tabBarCollapsed = false
+    @State private var showBookShelf = false
+    @State private var showAudioLibrary = false
     @State private var didRestoreTab = false
 
     private var pal: OrbisPalette {
         OrbisTheme.palette(theme: store.state.theme, accentHex: store.state.accentHex, monet: store.state.monet)
     }
 
+    private var showsMiniPlayer: Bool {
+        player.current != nil && !store.state.hideMiniPlayer
+    }
+
     var body: some View {
-        ZStack(alignment: .top) {
-            OrbisBackdrop(pal: pal).ignoresSafeArea()
-
-            Group {
-                switch tab {
-                case 1: BookShelfView()
-                case 2: AudioLibraryView()
-                case 3: VideoLibraryView()
-                case 4: SettingsView()
-                default: HomeDashboardView(tab: $tab)
-                }
+        Group {
+            if #available(iOS 26.0, *) {
+                nativeTabs
+            } else {
+                legacyTabs
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .simultaneousGesture(
-                // 监听主内容区的上下滑动，用于底栏“伸缩”：下滑收起为小胶囊，上滑展开
-                DragGesture(minimumDistance: 14)
-                    .onChanged { value in handleContentDrag(value.translation) }
-            )
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                // 只占位，不随键盘移动；真正的底栏独立悬浮在最下方
-                Color.clear.frame(height: bottomBarHeight)
+        }
+        .onAppear {
+            guard !didRestoreTab else { return }
+            didRestoreTab = true
+            guard store.state.rememberLastTab else { return }
+            switch store.state.lastTab {
+            case 1, 2: tab = .library
+            case 3: tab = .settings          // 设置
+            case 4: tab = .settings          // 兼容旧版：4 原为「设置」
+            default: tab = .home
             }
-
-            // 底部栏（迷你播放条 + Tab 栏）：忽略键盘安全区，输入法弹出时固定在屏幕底部不被顶起
-            VStack(spacing: 0) {
-                if player.current != nil && !store.state.hideMiniPlayer && !tabBarCollapsed {
-                    MiniPlayerBar(showNow: $showNow)
-                }
-                OrbisTabBar(
-                    tab: $tab,
-                    collapsed: tabBarCollapsed,
-                    showLabels: store.state.tabBarShowLabels,
-                    useGlass: store.state.tabBarGlass,
-                    onSearch: {
-                        if tabBarCollapsed {
-                            withAnimation(Self.barSpring) { tabBarCollapsed = false }
-                        }
-                        showGlobalSearch = true
-                    },
-                    onExpand: {
-                        withAnimation(Self.barSpring) { tabBarCollapsed = false }
-                    }
-                )
+        }
+        .onChange(of: tab) { newValue in
+            if store.state.rememberLastTab && newValue != .search {
+                store.state.lastTab = newValue.rawValue
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-            .ignoresSafeArea(.keyboard, edges: .bottom)
-            .zIndex(4)
-
+        }
+        .overlay(alignment: .top) {
             if let t = store.toast {
                 ToastView(text: t)
                     .padding(.top, 8)
                     .transition(.move(edge: .top).combined(with: .opacity))
-                    .zIndex(10)
             }
         }
         .animation(.easeInOut(duration: 0.2), value: store.toast)
-        .onAppear {
-            if !didRestoreTab {
-                didRestoreTab = true
-                if store.state.rememberLastTab {
-                    tab = min(max(store.state.lastTab, 0), OrbisTabs.items.count - 1)
-                }
-            }
-        }
-        .onChange(of: tab) { newValue in
-            if store.state.rememberLastTab {
-                store.state.lastTab = newValue
-            }
-            if tabBarCollapsed {
-                withAnimation(Self.barSpring) {
-                    tabBarCollapsed = false
-                }
-            }
-        }
-        .onChange(of: store.state.tabBarAutoCollapse) { enabled in
-            if !enabled && tabBarCollapsed {
-                withAnimation(Self.barSpring) {
-                    tabBarCollapsed = false
-                }
-            }
-        }
         .fullScreenCover(isPresented: $showNow) {
             NowPlayingView()
                 .environmentObject(store)
                 .environmentObject(player)
                 .environment(\.orbis, pal)
         }
-        .fullScreenCover(isPresented: $showGlobalSearch) {
-            UnifiedSearchView()
+    }
+
+    // MARK: iOS 26 原生 Liquid Glass TabView
+
+    @available(iOS 26.0, *)
+    @ViewBuilder
+    private var nativeTabs: some View {
+        let tabs = TabView(selection: $tab) {
+            // 使用 outline 版 SF Symbols：系统在标签栏中选中时会自动切换为填充样式
+            Tab("首页", systemImage: "house", value: OrbisTab.home) {
+                homeContent
+            }
+            Tab("资源库", systemImage: "square.grid.2x2", value: OrbisTab.library) {
+                VideoLibraryView()
+            }
+            Tab("记录", systemImage: "clock", value: OrbisTab.records) {
+                VideoRecordsView(initialSegment: 0, showsDoneButton: false)
+            }
+            Tab("设置", systemImage: "gearshape", value: OrbisTab.settings) {
+                SettingsView()
+            }
+            // role: .search 由系统自动固定在右侧并分离为独立圆形玻璃按钮；标题与放大镜图标由系统提供
+            Tab(value: OrbisTab.search, role: .search) {
+                NavigationStack {
+                    UnifiedSearchView(
+                        query: $searchQuery,
+                        showsCloseButton: false,
+                        usesSystemSearchField: true
+                    )
+                }
+            }
+        }
+        .searchable(text: $searchQuery, prompt: "搜索书、歌、影视…")
+        .tabBarMinimizeBehavior(store.state.tabBarAutoCollapse ? .onScrollDown : .never)
+        .tabViewSearchActivation(.searchTabSelection)
+        .tint(OrbisTheme.glassBlue)
+
+        if #available(iOS 26.1, *) {
+            // 底部迷你播放条作为系统 TabView 的 bottom accessory，跟随原生底栏一起收起 / 展开
+            tabs.tabViewBottomAccessory(isEnabled: showsMiniPlayer) {
+                MiniPlayerAccessory(showNow: $showNow)
+            }
+        } else {
+            tabs.tabViewBottomAccessory {
+                if showsMiniPlayer {
+                    MiniPlayerAccessory(showNow: $showNow)
+                }
+            }
+        }
+    }
+
+    // MARK: iOS 16–25 兼容分支：普通系统 TabView 样式
+
+    private var legacyTabs: some View {
+        TabView(selection: $tab) {
+            homeContent
+                .tabItem { Label("首页", systemImage: "house.fill") }
+                .tag(OrbisTab.home)
+            VideoLibraryView()
+                .tabItem { Label("资源库", systemImage: "square.grid.2x2.fill") }
+                .tag(OrbisTab.library)
+            VideoRecordsView(initialSegment: 0, showsDoneButton: false)
+                .tabItem { Label("记录", systemImage: "clock.fill") }
+                .tag(OrbisTab.records)
+            SettingsView()
+                .tabItem { Label("设置", systemImage: "gearshape.fill") }
+                .tag(OrbisTab.settings)
+            LegacySearchTab(searchQuery: $searchQuery)
+                .tabItem { Label("搜索", systemImage: "magnifyingglass") }
+                .tag(OrbisTab.search)
+        }
+        .tint(OrbisTheme.glassBlue)
+    }
+
+    // MARK: 首页内容（书库 / 音库以全高 sheet 打开，影库直接切到「资源库」）
+
+    private var homeContent: some View {
+        HomeDashboardView(
+            onOpenResource: { section in
+                switch section {
+                case .books: showBookShelf = true
+                case .audio: showAudioLibrary = true
+                case .video: tab = .library
+                }
+            },
+            onOpenSearch: { tab = .search }
+        )
+        .sheet(isPresented: $showBookShelf) {
+            BookShelfView()
                 .environmentObject(store)
                 .environmentObject(player)
                 .environment(\.orbis, pal)
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showAudioLibrary) {
+            AudioLibraryView()
+                .environmentObject(store)
+                .environmentObject(player)
+                .environment(\.orbis, pal)
+                .presentationDragIndicator(.visible)
         }
     }
+}
 
-    private static let barSpring = Animation.spring(response: 0.44, dampingFraction: 0.80)
+/// 低版本系统搜索 Tab 的内容宿主（高版本使用系统 role: .search + .searchable）
+private struct LegacySearchTab: View {
+    @Binding var searchQuery: String
 
-    /// 底部栏占位高度（iOS 26 悬浮玻璃 Tab 栏约 60pt + 迷你播放条约 64pt，另留安全余量）
-    private var bottomBarHeight: CGFloat {
-        if tabBarCollapsed { return 64 }
-        let mini: CGFloat = (player.current != nil && !store.state.hideMiniPlayer) ? 68 : 0
-        return 74 + mini
-    }
-
-    private func handleContentDrag(_ translation: CGSize) {
-        guard store.state.tabBarAutoCollapse else { return }
-        // 只响应明确的纵向滚动，避免横向滑卡片 / 轮播时误触发
-        guard abs(translation.height) > abs(translation.width) * 1.25 else { return }
-        if translation.height < -24 {
-            if !tabBarCollapsed {
-                withAnimation(Self.barSpring) {
-                    tabBarCollapsed = true
-                }
-            }
-        } else if translation.height > 18 {
-            if tabBarCollapsed {
-                withAnimation(Self.barSpring) {
-                    tabBarCollapsed = false
-                }
-            }
-        }
+    var body: some View {
+        UnifiedSearchView(
+            query: $searchQuery,
+            showsCloseButton: false,
+            usesSystemSearchField: false
+        )
     }
 }
 
@@ -172,386 +214,16 @@ struct ToastView: View {
     }
 }
 
-/// 底部悬浮标签栏（参考 iOS 26 原生 Tab Bar / WeBox 设计）：
-/// 左侧是胶囊形玻璃标签组（图标在上、文字在下），选中项为冰川蓝液态玻璃胶囊；
-/// 右侧是独立的玻璃搜索圆钮。整体悬浮于内容之上，遵循底部安全区，高度 ≥ 44pt 触控区。
-///
-/// 收起行为对齐 iOS 26 原生 Tab Bar 的 minimize：按 `collapsed` 从右往左缩成只保留
-/// 第一个标签「首页」，右侧搜索圆钮仍在原位；点按「首页」或搜索即可恢复。
-/// 长按标签栏后左右滑动，蓝色液态玻璃镜片会跟手流动，并放大经过的标签图标。
-struct OrbisTabBar: View {
-    @EnvironmentObject var store: AppStore
-    @Environment(\.orbis) private var pal
-    @Binding var tab: Int
-    var collapsed: Bool = false
-    var showLabels: Bool = true
-    var useGlass: Bool = true
-    var onSearch: () -> Void = {}
-    var onExpand: () -> Void = {}
-
-    @State private var lensActive = false
-    @State private var lensX: CGFloat = 0
-    @State private var lensIndex = 0
-    @State private var touchStart: CGPoint?
-    @State private var touchMoved = false
-    @State private var lensHoldTask: Task<Void, Never>?
-
-    private var items: [(title: String, icon: String)] { OrbisTabs.items }
-    private let barHeight: CGFloat = 56
-    private let searchSize: CGFloat = 56
-    private let barGap: CGFloat = 10
-
-    var body: some View {
-        GeometryReader { geo in
-            let fullW = max(geo.size.width, 0)
-            let expandedW = max(120, fullW - searchSize - barGap)
-            let tabW = expandedW / CGFloat(max(items.count, 1))
-            let pillW = collapsed ? tabW : expandedW
-            HStack(spacing: 0) {
-                pill(tabW: tabW, expandedW: expandedW, width: pillW)
-                Spacer(minLength: 0)
-                searchButton
-            }
-            .frame(width: fullW, height: barHeight, alignment: .leading)
-            .animation(.spring(response: 0.44, dampingFraction: 0.80), value: collapsed)
-        }
-        .frame(height: barHeight)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 4)
-        .onChange(of: collapsed) { newValue in
-            if newValue {
-                lensHoldTask?.cancel()
-                lensHoldTask = nil
-                lensActive = false
-                touchStart = nil
-                touchMoved = false
-            }
-        }
-        .onDisappear {
-            lensHoldTask?.cancel()
-        }
-    }
-
-    // MARK: 标签胶囊
-
-    private func pill(tabW: CGFloat, expandedW: CGFloat, width: CGFloat) -> some View {
-        let shape = Capsule(style: .continuous)
-        // 内部固定按完整宽度排版，外层裁切到实时宽度：
-        // 收起时胶囊右边缘向左收，其余标签从右侧被裁掉并淡出，只留下「首页」。
-        // 选中胶囊与每个标签格严格共用同一套 tabW 坐标，收起后与「首页」格子同心对齐。
-        let selectedIdx = min(max(collapsed ? 0 : (lensActive ? lensIndex : tab), 0), items.count - 1)
-        let core = ZStack(alignment: .leading) {
-            if lensActive && !collapsed {
-                lensView(tabW: tabW, expandedW: expandedW)
-            } else {
-                selectionCapsule(tabW: tabW)
-                    .offset(x: CGFloat(selectedIdx) * tabW + 2)
-                    .animation(.spring(response: 0.34, dampingFraction: 0.78), value: selectedIdx)
-            }
-            HStack(spacing: 0) {
-                ForEach(0..<items.count, id: \.self) { i in
-                    tabItem(i, tabW: tabW)
-                }
-            }
-        }
-        .frame(width: expandedW, height: barHeight, alignment: .leading)
-        .frame(width: width, height: barHeight, alignment: .leading)
-        .contentShape(shape)
-        .clipShape(shape)
-
-        return pillSurface(core)
-            .frame(width: width, height: barHeight, alignment: .leading)
-            .contentShape(shape)
-            .gesture(tabGesture(tabW: tabW, expandedW: expandedW))
-    }
-
-    @ViewBuilder
-    private func pillSurface<C: View>(_ content: C) -> some View {
-        if useGlass {
-            content.liquidGlassCapsule(
-                tint: pal.isDark ? Color.black.opacity(0.18) : nil,
-                fillOpacity: 0.44,
-                depth: 0.8,
-                interactive: false
-            )
-        } else {
-            content.background {
-                Capsule(style: .continuous)
-                    .fill(pal.card.opacity(pal.isDark ? 0.94 : 0.96))
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .strokeBorder(pal.line, lineWidth: 0.8)
-                    )
-            }
-        }
-    }
-
-    private func tabItem(_ i: Int, tabW: CGFloat) -> some View {
-        let highlighted = collapsed ? (i == 0) : (lensActive ? lensIndex == i : tab == i)
-        let lensHere = lensActive && lensIndex == i
-        let dimmed = collapsed && i > 0
-        let color: Color = highlighted
-            ? Color.white
-            : pal.ink.opacity(lensActive ? 0.72 : 0.86)
-        let center = (CGFloat(i) + 0.5) * tabW
-        let proximity = lensActive ? max(0, 1 - abs(center - lensX) / max(tabW, 1)) : 0
-        let iconScale = 1 + proximity * 0.20
-
-        return VStack(spacing: 3) {
-            Image(systemName: items[i].icon)
-                .font(.system(size: 18, weight: .semibold))
-                .frame(height: 22)
-                .scaleEffect(iconScale)
-            if showLabels {
-                Text(items[i].title)
-                    .font(.system(size: 10, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .opacity(lensHere ? 1.0 : (lensActive ? 0.86 : 1.0))
-            }
-        }
-        .foregroundColor(color)
-        .frame(width: tabW, height: barHeight)
-        .animation(.interactiveSpring(response: 0.20, dampingFraction: 0.74), value: lensX)
-        .animation(.easeOut(duration: 0.14), value: lensIndex)
-        .opacity(dimmed ? 0 : 1)
-        .animation(.easeOut(duration: 0.14), value: collapsed)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(items[i].title)
-        .accessibilityAddTraits(highlighted ? [.isButton, .isSelected] : [.isButton])
-        .accessibilityAction { select(i) }
-    }
-
-    /// 选中态：与标签格同宽的蓝色液态玻璃胶囊，左右各留 2pt、上下各留 3pt
-    private func selectionCapsule(tabW: CGFloat) -> some View {
-        Color.clear
-            .frame(width: max(40, tabW - 4), height: barHeight - 6)
-            .liquidGlassCapsule(
-                tint: OrbisTheme.glassBlue.opacity(0.88),
-                fillOpacity: 0.90,
-                depth: 0.8,
-                interactive: true
-            )
-    }
-
-    /// 长按滑动时的蓝色液态玻璃镜片：位于图标下层，跟手流动并带轻微弹性拖尾
-    private func lensView(tabW: CGFloat, expandedW: CGFloat) -> some View {
-        let w = max(40, tabW - 2)
-        let x = min(max(lensX, w / 2 + 2), max(w / 2 + 2, expandedW - w / 2 - 2))
-        return Color.clear
-            .frame(width: w, height: 50)
-            .liquidGlassCapsule(
-                tint: OrbisTheme.glassBlue.opacity(0.95),
-                fillOpacity: 0.92,
-                depth: 1.0,
-                interactive: true
-            )
-            .scaleEffect(lensActive ? 1.06 : 0.94)
-            .opacity(lensActive ? 1 : 0)
-            .position(x: x, y: barHeight / 2)
-            .animation(.interactiveSpring(response: 0.20, dampingFraction: 0.74), value: lensX)
-            .allowsHitTesting(false)
-    }
-
-    private var searchButton: some View {
-        Button(action: {
-            if store.state.hapticsEnabled { Haptics.tap() }
-            onSearch()
-        }) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundColor(pal.ink)
-                .frame(width: searchSize, height: searchSize)
-                .contentShape(Circle())
-                .liquidGlassCircle(
-                    tint: useGlass && pal.isDark ? Color.black.opacity(0.18) : nil,
-                    fillOpacity: 0.46,
-                    depth: 0.8,
-                    interactive: true
-                )
-                .frame(width: searchSize, height: searchSize)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("全局搜索")
-    }
-
-    // MARK: 交互（单一手势统一处理点按 / 长按流动，避免和 Button 抢触摸）
-
-    private func tabGesture(tabW: CGFloat, expandedW: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                if touchStart == nil {
-                    touchStart = value.startLocation
-                    touchMoved = false
-                    scheduleLensHold(tabW: tabW, expandedW: expandedW)
-                }
-                guard let start = touchStart else { return }
-                let dx = value.location.x - start.x
-                let dy = value.location.y - start.y
-                if lensActive {
-                    moveLens(to: value.location.x, tabW: tabW, expandedW: expandedW)
-                } else if abs(dx) > 8 || abs(dy) > 8 {
-                    touchMoved = true
-                    lensHoldTask?.cancel()
-                    lensHoldTask = nil
-                }
-            }
-            .onEnded { value in
-                lensHoldTask?.cancel()
-                lensHoldTask = nil
-                defer {
-                    touchStart = nil
-                    touchMoved = false
-                }
-                if lensActive {
-                    moveLens(to: value.location.x, tabW: tabW, expandedW: expandedW)
-                    finishLens()
-                    return
-                }
-                guard let start = touchStart else { return }
-                let dx = value.location.x - start.x
-                let dy = value.location.y - start.y
-                guard !touchMoved, abs(dx) <= 12, abs(dy) <= 12 else { return }
-                if collapsed {
-                    select(0)
-                } else {
-                    select(index(at: start.x, tabW: tabW))
-                }
-            }
-    }
-
-    private func scheduleLensHold(tabW: CGFloat, expandedW: CGFloat) {
-        lensHoldTask?.cancel()
-        let startX = touchStart?.x ?? 0
-        lensHoldTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 200_000_000)
-            guard !Task.isCancelled, !touchMoved, touchStart != nil, !collapsed else { return }
-            startLens(at: startX, tabW: tabW, expandedW: expandedW)
-        }
-    }
-
-    /// 收起态点击胶囊只恢复到首页；展开态按落点所在格子切换
-    private func select(_ i: Int) {
-        guard !lensActive else { return }
-        if collapsed {
-            if store.state.hapticsEnabled { Haptics.tap() }
-            withAnimation(.spring(response: 0.44, dampingFraction: 0.80)) {
-                if i == 0 { tab = 0 }
-            }
-            onExpand()
-            return
-        }
-        let target = min(max(i, 0), items.count - 1)
-        guard tab != target else { return }
-        if store.state.hapticsEnabled { Haptics.tap() }
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-            tab = target
-        }
-    }
-
-    private func index(at x: CGFloat, tabW: CGFloat) -> Int {
-        min(max(Int(x / max(tabW, 1)), 0), items.count - 1)
-    }
-
-    // MARK: 长按滑动液态镜片
-
-    private func startLens(at startX: CGFloat, tabW: CGFloat, expandedW: CGFloat) {
-        guard !collapsed else { return }
-        let idx = index(at: startX, tabW: tabW)
-        if store.state.hapticsEnabled { Haptics.tap() }
-        withAnimation(.spring(response: 0.26, dampingFraction: 0.72)) {
-            lensActive = true
-            lensIndex = idx
-            lensX = (CGFloat(idx) + 0.5) * tabW
-        }
-    }
-
-    private func moveLens(to rawX: CGFloat, tabW: CGFloat, expandedW: CGFloat) {
-        let x = min(max(rawX, tabW * 0.5), max(tabW * 0.5, expandedW - tabW * 0.5))
-        let idx = index(at: x, tabW: tabW)
-        if idx != lensIndex {
-            lensIndex = idx
-            if store.state.hapticsEnabled { Haptics.tap() }
-        }
-        lensX = x
-    }
-
-    private func finishLens() {
-        let target = lensIndex
-        let changed = tab != target
-        withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
-            lensActive = false
-            if changed { tab = target }
-        }
-        if store.state.hapticsEnabled { Haptics.tap() }
-    }
-}
-
-struct MiniPlayerBar: View {
-    @EnvironmentObject var store: AppStore
-    @EnvironmentObject var player: AudioPlayer
-    @Environment(\.orbis) private var pal
-    @Binding var showNow: Bool
-
-    var body: some View {
-        if let song = player.current {
-            HStack(spacing: 10) {
-                Poster(url: song.cover, corner: 8)
-                    .frame(width: 40, height: 40)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(song.name)
-                        .font(.system(size: 13, weight: .medium))
-                        .lineLimit(1)
-                        .foregroundColor(pal.ink)
-                    Text(player.loading ? "加载中…" : (player.errorText ?? song.artist))
-                        .font(.system(size: 11))
-                        .lineLimit(1)
-                        .foregroundColor(player.errorText != nil ? Color.red : pal.sub)
-                }
-                Spacer(minLength: 4)
-                Button(action: { player.toggle() }) {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(pal.ink)
-                        .frame(width: 34, height: 34)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                Button(action: { player.next() }) {
-                    Image(systemName: "forward.end.fill")
-                        .font(.system(size: 12))
-                        .foregroundColor(pal.ink)
-                        .frame(width: 30, height: 34)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .liquidGlassCard(
-                corner: 26,
-                fillOpacity: 0.54,
-                depth: 0.8
-            )
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
-            .contentShape(Rectangle())
-            .onTapGesture { showNow = true }
-        }
-    }
-}
-
-// MARK: - 主页（三空间入口 · 统一搜索 · 续读续听续看 · 来源速览）
+// MARK: - 主页（三空间入口 · 继续阅读 / 聆听 / 观看 · 来源速览）
 
 struct HomeDashboardView: View {
     @EnvironmentObject var store: AppStore
     @EnvironmentObject var player: AudioPlayer
     @Environment(\.orbis) private var pal
-    @Binding var tab: Int
+    var onOpenResource: (ResourceSection) -> Void = { _ in }
+    var onOpenSearch: () -> Void = {}
 
     @State private var page = 0
-    @State private var showSearch = false
     @State private var showBookSources = false
     @State private var showAudioSources = false
     @State private var showVideoSources = false
@@ -577,12 +249,6 @@ struct HomeDashboardView: View {
             .padding(.bottom, 24)
         }
         .background(OrbisBackdrop(pal: pal).ignoresSafeArea())
-        .fullScreenCover(isPresented: $showSearch) {
-            UnifiedSearchView()
-                .environmentObject(store)
-                .environmentObject(player)
-                .environment(\.orbis, pal)
-        }
         .sheet(isPresented: $showBookSources) {
             BookSourceView()
                 .environmentObject(store)
@@ -640,7 +306,7 @@ struct HomeDashboardView: View {
                 stat: "\(store.state.books.count) 本藏书 · \(store.state.bookSources.filter { $0.enabled }.count) 个书源",
                 symbol: "books.vertical.fill",
                 colors: [Color(hex: "6b5136"), Color(hex: "a67c4e")],
-                action: { tab = 1 }
+                action: { onOpenResource(.books) }
             )
             .tag(0)
 
@@ -650,7 +316,7 @@ struct HomeDashboardView: View {
                 stat: "\(store.state.audioSources.filter { $0.enabled }.count) 个音源 · 收藏 \(store.state.favorites.count) 首",
                 symbol: "music.note",
                 colors: [Color(hex: "28514f"), Color(hex: "4f8f88")],
-                action: { tab = 2 }
+                action: { onOpenResource(.audio) }
             )
             .tag(1)
 
@@ -660,7 +326,7 @@ struct HomeDashboardView: View {
                 stat: "\(store.state.videoSources.filter { $0.enabled }.count) 个片源 · \(store.state.videoHistory.count) 条观影记录",
                 symbol: "play.rectangle.fill",
                 colors: [Color(hex: "33395e"), Color(hex: "7a5c9e")],
-                action: { tab = 3 }
+                action: { onOpenResource(.video) }
             )
             .tag(2)
         }
@@ -672,7 +338,7 @@ struct HomeDashboardView: View {
     // MARK: 统一搜索入口
 
     private var searchBar: some View {
-        Button(action: { showSearch = true }) {
+        Button(action: { onOpenSearch() }) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass")
                     .foregroundColor(pal.sub)
@@ -990,5 +656,54 @@ struct SourceStatCard: View {
             .cardStyle(corner: 14)
         }
         .buttonStyle(.plain)
+    }
+}
+
+// MARK: - iOS 26 TabView 底部配件（迷你播放器）
+
+struct MiniPlayerAccessory: View {
+    @EnvironmentObject var store: AppStore
+    @EnvironmentObject var player: AudioPlayer
+    @Environment(\.orbis) private var pal
+    @Binding var showNow: Bool
+
+    var body: some View {
+        if let song = player.current {
+            HStack(spacing: 10) {
+                Poster(url: song.cover, corner: 8)
+                    .frame(width: 36, height: 36)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(song.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(pal.ink)
+                        .lineLimit(1)
+                    Text(player.loading ? "加载中…" : (player.errorText ?? song.artist))
+                        .font(.system(size: 11))
+                        .foregroundColor(player.errorText != nil ? Color.red : pal.sub)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Button(action: { player.toggle() }) {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(pal.ink)
+                        .frame(width: 36, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Button(action: { player.next() }) {
+                    Image(systemName: "forward.end.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(pal.ink)
+                        .frame(width: 34, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 44)
+            .contentShape(Rectangle())
+            .onTapGesture { showNow = true }
+        }
     }
 }

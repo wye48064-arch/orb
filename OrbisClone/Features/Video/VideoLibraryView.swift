@@ -2669,13 +2669,15 @@ struct VideoRecordsView: View {
     @State private var showSources = false
 
     private let segmentTitles = ["通用", "观看", "收藏"]
+    private let showsDoneButton: Bool
     private let columns = [
         GridItem(.flexible(), spacing: 12),
         GridItem(.flexible(), spacing: 12)
     ]
 
-    init(initialSegment: Int = 0) {
+    init(initialSegment: Int = 0, showsDoneButton: Bool = true) {
         _segment = State(initialValue: min(max(initialSegment, 0), 2))
+        self.showsDoneButton = showsDoneButton
     }
 
     var body: some View {
@@ -2743,19 +2745,21 @@ struct VideoRecordsView: View {
                     .foregroundColor(pal.sub)
             }
             Spacer()
-            Button(action: { dismiss() }) {
-                Text("完成")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(pal.accent)
-                    .padding(.horizontal, 14)
-                    .frame(height: 34)
-                    .liquidGlassCapsule(
-                        fillOpacity: 0.56,
-                        depth: 0.6,
-                        interactive: true
-                    )
+            if showsDoneButton {
+                Button(action: { dismiss() }) {
+                    Text("完成")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(pal.accent)
+                        .padding(.horizontal, 14)
+                        .frame(height: 34)
+                        .liquidGlassCapsule(
+                            fillOpacity: 0.56,
+                            depth: 0.6,
+                            interactive: true
+                        )
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
     }
 

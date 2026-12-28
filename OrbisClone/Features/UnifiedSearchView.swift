@@ -6,10 +6,16 @@ struct UnifiedSearchView: View {
     @Environment(\.orbis) private var pal
     @Environment(\.dismiss) private var dismiss
 
-    @State private var query = ""
+    @Binding var query: String
+    var showsCloseButton: Bool = true
+    /// true 时由外层 iOS 26 TabView 的 `.searchable` 提供系统搜索栏，本页不再重复绘制自定义搜索栏
+    var usesSystemSearchField: Bool = false
+
     @State private var submittedKey = ""
     @State private var searching = false
     @State private var didSearch = false
+    @State private var searchTask: Task<Void, Never>?
+    @State private var searchRequestId = UUID()
     @State private var bookResults: [OnlineBook] = []
     @State private var songResults: [Song] = []
     @State private var videoResults: [VideoBrief] = []
@@ -21,11 +27,19 @@ struct UnifiedSearchView: View {
     @State private var pick: VideoPick?
     @State private var showOnlineSearch = false
 
+    init(query: Binding<String>, showsCloseButton: Bool = true, usesSystemSearchField: Bool = false) {
+        self._query = query
+        self.showsCloseButton = showsCloseButton
+        self.usesSystemSearchField = usesSystemSearchField
+    }
+
     var body: some View {
         ZStack {
             OrbisBackdrop(pal: pal).ignoresSafeArea()
             VStack(spacing: 0) {
-                topBar
+                if !usesSystemSearchField {
+                    topBar
+                }
                 if searching {
                     LoadingRow(text: "正在同时搜索书库、音源与影视…")
                         .padding(.top, 30)
@@ -62,6 +76,34 @@ struct UnifiedSearchView: View {
             OnlineSearchView(initialQuery: submittedKey)
                 .environmentObject(store)
                 .environment(\.orbis, pal)
+        }
+        .onChange(of: query) { newValue in
+            handleQueryChange(newValue)
+        }
+        .onDisappear {
+            searchTask?.cancel()
+            searchTask = nil
+        }
+    }
+
+    /// 输入停顿约 0.45 秒后自动聚合搜索；清空时恢复初始提示
+    private func handleQueryChange(_ newValue: String) {
+        searchTask?.cancel()
+        let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            searchRequestId = UUID()
+            searching = false
+            didSearch = false
+            submittedKey = ""
+            bookResults = []
+            songResults = []
+            videoResults = []
+            return
+        }
+        searchTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled else { return }
+            runSearch()
         }
     }
 
@@ -110,14 +152,16 @@ struct UnifiedSearchView: View {
             .disabled(searching || query.trimmingCharacters(in: .whitespaces).isEmpty)
             .opacity(searching || query.trimmingCharacters(in: .whitespaces).isEmpty ? 0.6 : 1)
 
-            Button(action: { dismiss() }) {
-                Text("关闭")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(pal.sub)
-                    .frame(height: 40)
-                    .contentShape(Rectangle())
+            if showsCloseButton {
+                Button(action: { dismiss() }) {
+                    Text("关闭")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(pal.sub)
+                        .frame(height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
         .padding(.horizontal, 16)
         .padding(.top, 10)
@@ -317,7 +361,9 @@ struct UnifiedSearchView: View {
     @MainActor
     private func runSearch() {
         let k = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if k.isEmpty || searching { return }
+        guard !k.isEmpty else { return }
+        let request = UUID()
+        searchRequestId = request
         searching = true
         didSearch = false
         submittedKey = k
@@ -335,6 +381,7 @@ struct UnifiedSearchView: View {
             async let ra = AudioService.searchAll(sources: sourcesA, key: k)
             async let rv = VideoService.searchAll(sources: sourcesV, key: k)
             let (books, songs, videos) = await (rb, ra, rv)
+            guard searchRequestId == request else { return }
             bookResults = books
             songResults = songs
             videoResults = videos
