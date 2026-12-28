@@ -28,8 +28,6 @@ struct NowPlayingView: View {
     @Environment(\.dismiss) private var dismissPlayerView
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @Namespace private var coverSpace
-
     @State private var artwork: UIImage?
     @State private var lyricMode = false
     @State private var showQueue = false
@@ -128,14 +126,25 @@ struct NowPlayingView: View {
             GeometryReader { geo in
                 let plan = PhonePlayerPlan(size: geo.size)
                 ZStack(alignment: .top) {
-                    Group {
-                        if lyricMode {
-                            lyricLayout(plan: plan)
-                        } else {
-                            coverLayout(plan: plan)
+                    // 纵向结构：上方封面 / 歌词区域弹性占满，底部控制区由两种模式共享同一份实例、
+                    // 固定贴底，因此切换模式时进度条 / 控制排 / 音量 / 底排位置纹丝不动。
+                    VStack(spacing: 0) {
+                        Group {
+                            if lyricMode {
+                                lyricTopArea(plan: plan)
+                                    .transition(.opacity)
+                            } else {
+                                coverTopArea(plan: plan)
+                                    .transition(.opacity)
+                            }
                         }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        bottomControls(plan: plan)
                     }
+                    .padding(.horizontal, plan.horizontalInset)
                     .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+                    .animation(.spring(response: 0.45, dampingFraction: 0.9), value: lyricMode)
 
                     if showMore {
                         moreMenuLayer(plan: plan)
@@ -281,45 +290,44 @@ struct NowPlayingView: View {
 
     // MARK: 安全区内的两种布局
 
-    /// 封面模式：顶部留白 → 封面(屏宽 82%) → 36 → 歌名歌手 → 进度条+时间 → 控制排 → 音量 → 底排 → 底部留白
-    private func coverLayout(plan: PhonePlayerPlan) -> some View {
+    /// 封面模式上半区（弹性区域）：顶部留白 → 封面(屏宽 82%) → 歌名歌手；
+    /// 标题以下的剩余空间全部由末尾 Spacer 吃掉，底部控制区交给共享的 `bottomControls` 固定贴底。
+    private func coverTopArea(plan: PhonePlayerPlan) -> some View {
         VStack(spacing: 0) {
             Color.clear.frame(height: plan.topPadding)
             bigCover(side: plan.coverSide)
             Color.clear.frame(height: PhonePlayerPlan.coverToHeader)
             bigTitleRow
             Spacer(minLength: PhonePlayerPlan.titleToProgress)
-            progressSection
-            Spacer(minLength: PhonePlayerPlan.progressToTransport)
-            controlsRow
-            Spacer(minLength: PhonePlayerPlan.transportToVolume)
-            volumeRow
-            Spacer(minLength: PhonePlayerPlan.volumeToFooter)
-            bottomRow
-            Color.clear.frame(height: plan.bottomGap)
         }
-        .padding(.horizontal, plan.horizontalInset)
-        .frame(width: plan.size.width, height: plan.size.height, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    /// 歌词模式：头部（小封面+歌名+收藏+更多）先下移到安全区内，再是歌词区与下方控件
-    private func lyricLayout(plan: PhonePlayerPlan) -> some View {
+    /// 歌词模式上半区（弹性区域）：头部（小封面+歌名+收藏+更多）+ 歌词滚动区；
+    /// 底部控制区同样交给共享的 `bottomControls`，因此切模式时下方纹丝不动。
+    private func lyricTopArea(plan: PhonePlayerPlan) -> some View {
         VStack(spacing: 0) {
             Color.clear.frame(height: plan.lyricsTopPadding)
             lyricHeaderRow
             lyricsPane
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    /// 底部固定控制区：进度条+时间 / 控制排 / 音量 / 底排 + 底部安全留白。
+    /// 封面与歌词两种模式共用这同一份视图（同一实例、同一固定间距），切换模式时不发生任何位移。
+    private func bottomControls(plan: PhonePlayerPlan) -> some View {
+        VStack(spacing: 0) {
             progressSection
-            Spacer(minLength: PhonePlayerPlan.progressToTransport)
+            Color.clear.frame(height: PhonePlayerPlan.progressToTransport)
             controlsRow
-            Spacer(minLength: PhonePlayerPlan.transportToVolume)
+            Color.clear.frame(height: PhonePlayerPlan.transportToVolume)
             volumeRow
-            Spacer(minLength: PhonePlayerPlan.volumeToFooter)
+            Color.clear.frame(height: PhonePlayerPlan.volumeToFooter)
             bottomRow
             Color.clear.frame(height: plan.bottomGap)
         }
-        .padding(.horizontal, plan.horizontalInset)
-        .frame(width: plan.size.width, height: plan.size.height, alignment: .top)
     }
 
     // MARK: 封面加载（失败保留上一张 / 占位渐变，不崩）
@@ -359,14 +367,13 @@ struct NowPlayingView: View {
             cardWidth: side,
             canGoPrevious: player.queue.count > 1,
             onTap: {
-                withAnimation(.spring(response: 0.5, dampingFraction: 0.86)) { lyricMode = true }
+                withAnimation(.spring(response: 0.45, dampingFraction: 0.9)) { lyricMode = true }
             },
             onPrevious: { triggerArtworkSwipe { player.prev() } },
             onNext: { triggerArtworkSwipe { player.next() } }
         ) {
             coverContent(corner: 12)
                 .frame(width: side, height: side)
-                .matchedGeometryEffect(id: "cover", in: coverSpace)
                 .shadow(
                     color: Color.black.opacity(player.isPlaying ? 0.55 : 0.3),
                     radius: player.isPlaying ? 26 : 14,
@@ -392,10 +399,9 @@ struct NowPlayingView: View {
     private var smallCover: some View {
         coverContent(corner: 6)
             .frame(width: 58, height: 58)
-            .matchedGeometryEffect(id: "cover", in: coverSpace)
             .contentShape(Rectangle())
             .onTapGesture {
-                withAnimation(.spring(response: 0.5, dampingFraction: 0.86)) { lyricMode = false }
+                withAnimation(.spring(response: 0.45, dampingFraction: 0.9)) { lyricMode = false }
             }
     }
 
@@ -677,7 +683,7 @@ struct NowPlayingView: View {
             }
         }
         .frame(maxHeight: .infinity)
-        .transition(.opacity.combined(with: .offset(y: 18)))
+        // 转场统一交给外层 topArea 的 .opacity，避免歌词区自带 offset 与外层叠加产生重影
     }
 
     private func scheduleResume(_ proxy: ScrollViewProxy) {
@@ -871,7 +877,7 @@ struct NowPlayingView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Button(action: {
-                withAnimation(.spring(response: 0.5, dampingFraction: 0.86)) {
+                withAnimation(.spring(response: 0.45, dampingFraction: 0.9)) {
                     lyricMode.toggle()
                 }
             }) {
@@ -944,8 +950,8 @@ private struct PlayerBackdrop: View {
 
                 fluidLight(size: size)
 
-                // 30% 黑色遮罩：压住暖色背景，白字 / 白条对比度足够
-                Color.black.opacity(0.30)
+                // 15% 黑色遮罩：只轻压一层保证白字可读，背景色尽量贴近封面主色调
+                Color.black.opacity(0.15)
             }
             .frame(width: size.width, height: size.height)
             .clipped()
@@ -981,9 +987,9 @@ private struct PlayerBackdrop: View {
                     .resizable()
                     .scaledToFill()
                     .frame(width: size.width, height: size.height)
-                    .blur(radius: 64, opaque: true)
+                    .blur(radius: 80, opaque: true)
                     .brightness(0.05)   // 模糊后整体略提亮，避免深色封面把底压成黑
-                    .saturation(0.58)   // 降饱和，只留封面色相做氛围
+                    .saturation(1.10)   // 保留并略提封面色彩，背景贴近封面主色调，不发灰
                     .scaleEffect(1.18) // 模糊后四周留出余量，避免边缘发灰
             } else {
                 LinearGradient(
