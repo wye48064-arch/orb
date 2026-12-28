@@ -76,6 +76,7 @@ struct HomeView: View {
                 .environment(\.orbis, pal)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
+                .orbisClearSheetBackground()
         }
         .sheet(isPresented: $showSettings) {
             SettingsView()

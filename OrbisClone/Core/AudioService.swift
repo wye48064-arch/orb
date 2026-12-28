@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import MediaPlayer
+import UIKit
 import Combine
 
 enum AudioService {
@@ -331,20 +332,45 @@ final class AudioPlayer: ObservableObject {
     private var player: AVPlayer?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    /// 新 item 的状态观察：加载失败时用它兜底跳歌，避免静默停在 0:00
+    private var itemStatusObservation: NSKeyValueObservation?
     private weak var store: AppStore?
     private var loadToken: Int = 0
     private var pendingSeekTarget: Double?
+    /// 连续失败计数：防止整队列都播不了时无限跳歌
+    private var failureStreak: Int = 0
+    private var autoSkipWork: DispatchWorkItem?
+    private var lastArtworkKey: String = ""
+    private var lastElapsedPushed: Double = -1
+    /// 锁屏 / 控制中心封面
+    private var artworkImage: UIImage?
+    private var artworkTask: Task<Void, Never>?
+    private var didConfigureRemote = false
 
     init() {
+        // 先声明为 playback 类别：否则锁屏、控制中心拿不到播放权，也收不到远程控制事件
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] _ in
-            guard let self = self else { return }
-            self.handlePlaybackEnded()
+            Task { @MainActor in
+                self?.handlePlaybackEnded()
+            }
         }
+        configureRemoteCommands()
     }
 
     deinit {
-        if let o = timeObserver { player?.removeTimeObserver(o) }
+        autoSkipWork?.cancel()
+        artworkTask?.cancel()
+        itemStatusObservation?.invalidate()
+        if let o = timeObserver, let p = player { p.removeTimeObserver(o) }
         if let e = endObserver { NotificationCenter.default.removeObserver(e) }
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.removeTarget(nil)
+        center.pauseCommand.removeTarget(nil)
+        center.togglePlayPauseCommand.removeTarget(nil)
+        center.nextTrackCommand.removeTarget(nil)
+        center.previousTrackCommand.removeTarget(nil)
+        center.changePlaybackPositionCommand.removeTarget(nil)
     }
 
     /// 当前实际播放时间（AVPlayer 为准，进度条读它）
@@ -356,23 +382,29 @@ final class AudioPlayer: ObservableObject {
         return clock.time
     }
 
+    @MainActor
     func play(_ song: Song, store: AppStore) async {
         queue = [song]
         queueIndex = 0
+        failureStreak = 0
         await start(song, store: store)
     }
 
+    @MainActor
     func playList(_ songs: [Song], at index: Int, store: AppStore) async {
         guard songs.indices.contains(index) else { return }
         queue = songs
         queueIndex = index
+        failureStreak = 0
         await start(songs[index], store: store)
     }
 
+    @MainActor
     func start(_ song: Song, store: AppStore) async {
         self.store = store
         loadToken &+= 1
         let token = loadToken
+        autoSkipWork?.cancel()
         loading = true
         errorText = nil
         lyrics = []
@@ -383,42 +415,59 @@ final class AudioPlayer: ObservableObject {
         clock.time = 0
         streamURL = ""
         pendingSeekTarget = nil
-        player?.pause()
+        lastElapsedPushed = -1
+        teardownPlayer()
+        refreshNowPlayingInfo()
+        loadArtwork(for: song, token: token)
         do {
             guard let src = store.state.audioSources.first(where: { $0.id == song.sourceId }) else {
                 throw NetError.message("找不到该歌曲对应的音源")
             }
             let urlString = try await AudioService.playURL(song: song, source: src)
             guard token == loadToken else { return }
-            guard let url = URL(string: urlString) else { throw NetError.message("播放地址无效") }
+            guard let url = Self.playableURL(urlString) else {
+                throw NetError.message("播放地址无效")
+            }
             streamURL = urlString
-            setupPlayer(url: url, song: song)
+            setupPlayer(url: url, song: song, token: token)
             loading = false
             player?.play()
             isPlaying = true
+            refreshNowPlayingInfo()
             let lrc = await AudioService.lyric(song: song, source: src)
             let tlrc = await AudioService.lyricTranslation(song: song, source: src)
             guard token == loadToken, self.current?.id == song.id else { return }
-            if !lrc.isEmpty {
-                self.lyrics = AudioService.parseLRC(lrc, translations: tlrc)
-            }
+            // 歌词为空 / 解析失败都只是「没有歌词」，绝不影响播放
+            self.lyrics = Self.safeLyrics(lrc, translations: tlrc)
             store.addRecentSong(song)
         } catch {
             guard token == loadToken else { return }
-            loading = false
-            isPlaying = false
-            errorText = error.localizedDescription
-            current = song
+            handleTrackFailure(error.localizedDescription)
         }
     }
 
-    private func setupPlayer(url: URL, song: Song) {
+    /// 只接受 http/https 且带域名的地址，避免 URL(string:) 造出空地址后 AVPlayer 直接失败
+    private static func playableURL(_ raw: String) -> URL? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let url = URL(string: text) else { return nil }
+        let scheme = (url.scheme ?? "").lowercased()
+        guard scheme == "http" || scheme == "https" else { return nil }
+        guard let host = url.host, !host.isEmpty else { return nil }
+        return url
+    }
+
+    private static func safeLyrics(_ text: String, translations: String) -> [LyricLine] {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        let lines = AudioService.parseLRC(text, translations: translations)
+        return lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    @MainActor
+    private func setupPlayer(url: URL, song: Song, token: Int) {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         try? AVAudioSession.sharedInstance().setActive(true)
-        if let o = timeObserver {
-            player?.removeTimeObserver(o)
-            timeObserver = nil
-        }
-        player?.pause()
+        teardownPlayer()
+
         let item = AVPlayerItem(url: url)
         let p = AVPlayer(playerItem: item)
         p.automaticallyWaitsToMinimizeStalling = true
@@ -426,6 +475,8 @@ final class AudioPlayer: ObservableObject {
         duration = song.duration > 0 ? song.duration : 0
         progress = 0
         clock.time = 0
+
+        // 切歌后进度 observer 必须绑定到新的 AVPlayer / 新 item 上
         timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self, weak p] t in
             guard let self = self, let p = p, self.player === p else { return }
             let sec = CMTimeGetSeconds(t)
@@ -433,32 +484,71 @@ final class AudioPlayer: ObservableObject {
             if sec.isFinite && sec >= 0 && abs(sec - self.clock.time) > 0.001 {
                 self.clock.time = sec
             }
+            if sec.isFinite && sec > 1 {
+                self.failureStreak = 0
+            }
             if let it = p.currentItem {
                 let d = CMTimeGetSeconds(it.duration)
                 if d.isFinite && d > 0 && abs(d - self.duration) > 0.2 {
                     self.duration = d
+                    self.refreshNowPlayingInfo()
                 }
             }
+            self.pushElapsedToSystem(sec)
         }
-        var info: [String: Any] = [:]
-        info[MPMediaItemPropertyTitle] = song.name
-        info[MPMediaItemPropertyArtist] = song.artist
-        if song.duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = song.duration }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+
+        // 地址失效 / 解码失败：状态观察兜底，自动跳下一首而不是停在 0:00
+        itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+            guard observed.status == .failed else { return }
+            let reason = observed.error?.localizedDescription
+            Task { @MainActor in
+                guard let self = self, self.loadToken == token else { return }
+                self.handleTrackFailure(reason)
+            }
+        }
     }
 
+    /// 拆掉旧播放器与旧 observer，任何一处都允许为空，不做强解包
+    @MainActor
+    private func teardownPlayer() {
+        if let o = timeObserver, let p = player {
+            p.removeTimeObserver(o)
+        }
+        timeObserver = nil
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
+        player?.pause()
+        player = nil
+    }
+
+    @MainActor
     func toggle() {
-        guard !loading, let p = player else { return }
-        if isPlaying {
-            p.pause()
-            isPlaying = false
-        } else {
+        guard !loading else { return }
+        setPlaying(!isPlaying)
+    }
+
+    /// 统一的播放 / 暂停入口：播放器可能还没建好，此时点播放就重新走一次加载
+    @MainActor
+    func setPlaying(_ on: Bool) {
+        guard let p = player else {
+            if on, let song = current, let st = store {
+                Task { await self.start(song, store: st) }
+            }
+            return
+        }
+        if on {
             p.play()
             isPlaying = true
+        } else {
+            p.pause()
+            isPlaying = false
         }
+        refreshNowPlayingInfo()
     }
 
+    @MainActor
     func seek(_ t: Double, resume: Bool? = nil) {
+        guard t.isFinite else { return }
         let upper = duration > 0 ? duration : max(0, t)
         let target = min(max(0, t), upper)
         progress = target
@@ -480,6 +570,7 @@ final class AudioPlayer: ObservableObject {
                 if shouldResume && self.isPlaying {
                     p.play()
                 }
+                self.refreshNowPlayingInfo()
             }
         }
     }
@@ -499,6 +590,7 @@ final class AudioPlayer: ObservableObject {
     }
 
     /// 从播放列表点选某一首（带边界保护）
+    @MainActor
     func playQueueItem(at index: Int) {
         guard !queue.isEmpty, queue.indices.contains(index) else { return }
         guard let st = store else { return }
@@ -508,6 +600,7 @@ final class AudioPlayer: ObservableObject {
     }
 
     /// 插入到当前歌曲之后，作为下一首播放
+    @MainActor
     func playNext(_ song: Song) {
         guard !queue.isEmpty else {
             queue = [song]
@@ -522,6 +615,7 @@ final class AudioPlayer: ObservableObject {
         queue.insert(song, at: insertAt)
     }
 
+    @MainActor
     func next() {
         guard !queue.isEmpty else {
             restartCurrent()
@@ -548,6 +642,7 @@ final class AudioPlayer: ObservableObject {
         }
     }
 
+    @MainActor
     func prev() {
         guard !queue.isEmpty else {
             restartCurrent()
@@ -564,6 +659,7 @@ final class AudioPlayer: ObservableObject {
         }
     }
 
+    @MainActor
     private func switchToQueueItem(at index: Int) {
         guard !queue.isEmpty, queue.indices.contains(index) else { return }
         guard let st = store else { return }
@@ -572,12 +668,14 @@ final class AudioPlayer: ObservableObject {
         Task { await self.start(song, store: st) }
     }
 
+    @MainActor
     private func restartCurrent() {
         guard current != nil, player != nil else { return }
         progress = 0
         seek(0, resume: isPlaying)
     }
 
+    @MainActor
     private func handlePlaybackEnded() {
         if playMode == 1 {
             isPlaying = true
@@ -586,6 +684,7 @@ final class AudioPlayer: ObservableObject {
         }
         guard !queue.isEmpty else {
             isPlaying = false
+            refreshNowPlayingInfo()
             return
         }
         let count = queue.count
@@ -605,6 +704,163 @@ final class AudioPlayer: ObservableObject {
             player?.pause()
             progress = duration
             clock.time = duration
+            refreshNowPlayingInfo()
+        }
+    }
+
+    // MARK: - 失败兜底：不崩、不静默停在 0:00
+
+    /// 单曲加载 / 播放失败：提示 + 自动跳下一首（整队都失败则停下）
+    @MainActor
+    private func handleTrackFailure(_ reason: String?) {
+        loading = false
+        isPlaying = false
+        player?.pause()
+        var message = "播放失败"
+        if let r = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty {
+            message = r
+        }
+        errorText = message
+        let name = current?.name ?? "当前歌曲"
+        store?.showToast("\(name)：\(message)，自动跳到下一首")
+        refreshNowPlayingInfo()
+        scheduleAutoSkip(after: 0.7)
+    }
+
+    @MainActor
+    private func scheduleAutoSkip(after seconds: Double) {
+        autoSkipWork?.cancel()
+        failureStreak += 1
+        // 整个队列都失败时不再无限跳歌，避免把用户甩进死循环
+        let limit = max(queue.count, 1)
+        guard failureStreak <= limit else {
+            errorText = "当前列表的歌曲都无法播放"
+            store?.showToast("当前列表的歌曲都无法播放")
+            loading = false
+            isPlaying = false
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                guard let self = self, !self.loading else { return }
+                guard self.queue.count > 1 else {
+                    self.isPlaying = false
+                    return
+                }
+                self.next()
+            }
+        }
+        autoSkipWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.2, seconds), execute: work)
+    }
+
+    // MARK: - 系统播放信息（锁屏 / 控制中心）
+
+    /// 锁屏与控制中心的元信息：标题、歌手、时长、封面、进度、播放状态
+    func refreshNowPlayingInfo() {
+        var info: [String: Any] = [:]
+        if let s = current {
+            info[MPMediaItemPropertyTitle] = s.name.isEmpty ? "未知歌曲" : s.name
+            info[MPMediaItemPropertyArtist] = s.artist.isEmpty ? "未知歌手" : s.artist
+            if !s.album.isEmpty { info[MPMediaItemPropertyAlbumTitle] = s.album }
+            if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, currentPlaybackTime)
+            info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+            if let img = artworkImage, img.size.width > 0 {
+                info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+            }
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info.isEmpty ? nil : info
+        if current == nil {
+            MPNowPlayingInfoCenter.default().playbackState = .stopped
+        } else {
+            MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
+        }
+    }
+
+    /// 定时器里低频（约 2 秒一次）推进锁屏进度，不触碰任何 @Published
+    private func pushElapsedToSystem(_ sec: Double) {
+        guard sec.isFinite, sec >= 0, abs(sec - lastElapsedPushed) >= 2 else { return }
+        lastElapsedPushed = sec
+        guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = sec
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    /// 封面：走全局 NSCache，同一 URL 不重复下载；空 URL 直接落到占位，不崩
+    @MainActor
+    private func loadArtwork(for song: Song, token: Int) {
+        artworkTask?.cancel()
+        let key = song.cover
+        guard !key.isEmpty else {
+            artworkImage = nil
+            lastArtworkKey = ""
+            refreshNowPlayingInfo()
+            return
+        }
+        if key == lastArtworkKey, artworkImage != nil {
+            refreshNowPlayingInfo()
+            return
+        }
+        lastArtworkKey = key
+        artworkImage = ImageMemoryCache.shared.image(for: key)
+        refreshNowPlayingInfo()
+        guard artworkImage == nil, let url = URL(string: key) else { return }
+        artworkTask = Task { @MainActor [weak self] in
+            var image: UIImage?
+            if let (data, _) = try? await URLSession.shared.data(from: url) {
+                image = UIImage(data: data)
+            }
+            guard let self = self, !Task.isCancelled, self.loadToken == token, self.lastArtworkKey == key else { return }
+            if let img = image {
+                ImageMemoryCache.shared.store(img, for: key)
+            }
+            self.artworkImage = image
+            self.refreshNowPlayingInfo()
+        }
+    }
+
+    // MARK: - 远程控制（锁屏 / 耳机 / 控制中心）
+
+    private func configureRemoteCommands() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, !self.didConfigureRemote else { return }
+            self.didConfigureRemote = true
+            let c = MPRemoteCommandCenter.shared()
+            c.playCommand.isEnabled = true
+            c.pauseCommand.isEnabled = true
+            c.togglePlayPauseCommand.isEnabled = true
+            c.nextTrackCommand.isEnabled = true
+            c.previousTrackCommand.isEnabled = true
+            c.changePlaybackPositionCommand.isEnabled = true
+
+            c.playCommand.addTarget { [weak self] _ in
+                Task { @MainActor in self?.setPlaying(true) }
+                return .success
+            }
+            c.pauseCommand.addTarget { [weak self] _ in
+                Task { @MainActor in self?.setPlaying(false) }
+                return .success
+            }
+            c.togglePlayPauseCommand.addTarget { [weak self] _ in
+                Task { @MainActor in self?.toggle() }
+                return .success
+            }
+            c.nextTrackCommand.addTarget { [weak self] _ in
+                Task { @MainActor in self?.next() }
+                return .success
+            }
+            c.previousTrackCommand.addTarget { [weak self] _ in
+                Task { @MainActor in self?.prev() }
+                return .success
+            }
+            c.changePlaybackPositionCommand.addTarget { [weak self] event in
+                guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+                let pos = e.positionTime
+                Task { @MainActor in self?.seek(pos, resume: nil) }
+                return .success
+            }
         }
     }
 }

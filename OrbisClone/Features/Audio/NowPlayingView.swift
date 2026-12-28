@@ -16,6 +16,9 @@ struct NowPlayingView: View {
     @State private var artwork: UIImage?
     @State private var lyricMode = false
     @State private var showQueue = false
+    @State private var showMore = false
+    /// 切歌时封面淡入用（0 → 1）
+    @State private var artFade: Double = 1
 
     // 进度
     @State private var barTime: Double = 0
@@ -81,20 +84,30 @@ struct NowPlayingView: View {
     // MARK: Body
 
     var body: some View {
-        // 版面完全在系统 sheet 的安全区内计算：不 ignoresSafeArea、不手动画 grabber
-        GeometryReader { geo in
-            let plan = PhonePlayerPlan(size: geo.size)
-            Group {
-                if lyricMode {
-                    lyricLayout(plan: plan)
-                } else {
-                    coverLayout(plan: plan)
+        // 背景铺满整屏（含状态栏区域），内容仍严格留在 sheet 安全区内
+        ZStack {
+            ambientBackground
+                .ignoresSafeArea()
+
+            GeometryReader { geo in
+                let plan = PhonePlayerPlan(size: geo.size)
+                ZStack(alignment: .topTrailing) {
+                    Group {
+                        if lyricMode {
+                            lyricLayout(plan: plan)
+                        } else {
+                            coverLayout(plan: plan)
+                        }
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+
+                    if showMore {
+                        moreMenuLayer(plan: plan)
+                    }
                 }
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
             }
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
-        // 背景单独放在 background 层铺满整张 sheet（含安全区），内容不越界
-        .background(ambientBackground)
         .preferredColorScheme(.dark)
         .onReceive(player.clock.$time) { value in
             guard !isScrubbing else { return }
@@ -107,8 +120,14 @@ struct NowPlayingView: View {
             isScrubbing = false
             scrubTime = 0
             barTime = 0
-            slideX = 26
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.9)) { slideX = 0 }
+            showMore = false
+            // 切歌：封面横滑 + 淡入，标题同步滑入
+            slideX = 30
+            artFade = 0
+            withAnimation(.spring(response: 0.52, dampingFraction: 0.9)) {
+                slideX = 0
+                artFade = 1
+            }
         }
         .task(id: player.current?.cover ?? "") {
             await loadArtwork(coverString: player.current?.cover ?? "")
@@ -221,13 +240,24 @@ struct NowPlayingView: View {
             withAnimation(.easeInOut(duration: 0.5)) { artwork = nil }
             return
         }
+        // 同一张封面直接命中内存缓存，切歌不再闪一下占位图
+        if let cached = ImageMemoryCache.shared.image(for: coverString) {
+            withAnimation(.easeInOut(duration: 0.28)) { artwork = cached }
+            return
+        }
+        let previous = artwork
         do {
             let (data, _) = try await URLSession.shared.data(from: url)
-            guard !Task.isCancelled, let img = UIImage(data: data) else { return }
-            withAnimation(.easeInOut(duration: 0.6)) { artwork = img }
+            guard !Task.isCancelled else { return }
+            guard let img = UIImage(data: data) else {
+                withAnimation(.easeInOut(duration: 0.4)) { artwork = previous }
+                return
+            }
+            ImageMemoryCache.shared.store(img, for: coverString)
+            withAnimation(.easeInOut(duration: 0.45)) { artwork = img }
         } catch {
             guard !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 0.5)) { artwork = nil }
+            withAnimation(.easeInOut(duration: 0.4)) { artwork = previous }
         }
     }
 
@@ -245,6 +275,8 @@ struct NowPlayingView: View {
             )
             .scaleEffect(player.isPlaying ? 1.0 : 0.9)
             .animation(.spring(response: 0.45, dampingFraction: 0.75), value: player.isPlaying)
+            .offset(x: slideX)
+            .opacity(artFade)
             .contentShape(Rectangle())
             .onTapGesture {
                 withAnimation(.spring(response: 0.5, dampingFraction: 0.86)) { lyricMode = true }
@@ -284,6 +316,7 @@ struct NowPlayingView: View {
             RoundedRectangle(cornerRadius: corner, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6)
         )
+        .animation(.easeInOut(duration: 0.32), value: artwork.map { ObjectIdentifier($0) })
     }
 
     // MARK: 标题（左对齐 + 星标 + 更多）
@@ -342,23 +375,11 @@ struct NowPlayingView: View {
     }
 
     private var moreMenu: some View {
-        Menu {
-            Button {
-                if let s = song { store.toggleFavorite(s) }
-            } label: {
-                Label(isFavorite ? "取消收藏" : "收藏", systemImage: isFavorite ? "star.slash" : "star")
+        Button(action: {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                showMore.toggle()
             }
-            Button {
-                if let s = song { player.playNext(s) }
-            } label: {
-                Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward")
-            }
-            Button {
-                showQueue = true
-            } label: {
-                Label("播放列表", systemImage: "list.bullet")
-            }
-        } label: {
+        }) {
             Image(systemName: "ellipsis")
                 .font(.system(size: 21, weight: .semibold))
                 .foregroundColor(.white)
@@ -366,6 +387,87 @@ struct NowPlayingView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(PressScaleStyle())
+        .accessibilityLabel("更多")
+    }
+
+    // MARK: 更多菜单（玻璃质感弹出，弹性曲线）
+
+    private func moreMenuLayer(plan: PhonePlayerPlan) -> some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.opacity(0.002)
+                .frame(width: plan.size.width, height: plan.size.height)
+                .contentShape(Rectangle())
+                .onTapGesture { closeMoreMenu() }
+
+            glassMenu
+                .padding(.trailing, plan.horizontalInset)
+                .padding(.top, moreMenuTop(plan))
+                .transition(.scale(scale: 0.86, anchor: .topTrailing).combined(with: .opacity))
+        }
+    }
+
+    private func moreMenuTop(_ plan: PhonePlayerPlan) -> CGFloat {
+        if lyricMode {
+            return plan.lyricsTopPadding + PhonePlayerPlan.headerHeight + 10
+        }
+        return plan.topPadding + plan.coverSide + PhonePlayerPlan.coverToHeader + 44
+    }
+
+    private var glassMenu: some View {
+        VStack(spacing: 2) {
+            glassMenuRow(
+                title: isFavorite ? "取消收藏" : "收藏",
+                symbol: isFavorite ? "star.slash" : "star"
+            ) {
+                if let s = song { store.toggleFavorite(s) }
+            }
+            glassMenuRow(title: "下一首播放", symbol: "text.line.first.and.arrowtriangle.forward") {
+                if let s = song { player.playNext(s) }
+            }
+            glassMenuRow(title: "播放列表", symbol: "list.bullet") {
+                showQueue = true
+            }
+        }
+        .padding(6)
+        .frame(width: 214, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(.ultraThinMaterial)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.6)
+        )
+        .shadow(color: Color.black.opacity(0.38), radius: 26, x: 0, y: 14)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func glassMenuRow(title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: {
+            closeMoreMenu()
+            DispatchQueue.main.async(execute: action)
+        }) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 15, weight: .medium))
+                    .frame(width: 20)
+                Text(title)
+                    .font(.system(size: 15, weight: .medium))
+                Spacer(minLength: 0)
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleStyle(scale: 0.96))
+    }
+
+    private func closeMoreMenu() {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) {
+            showMore = false
+        }
     }
 
     // MARK: 歌词
@@ -388,7 +490,24 @@ struct NowPlayingView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture { seekToLyric(line) }
         .animation(.easeInOut(duration: 0.25), value: active)
+    }
+
+    /// 点歌词：seek 到该行时间并继续播放，同时暂停自动滚动 3 秒
+    private func seekToLyric(_ line: LyricLine) {
+        let target = max(0, line.time)
+        guard target.isFinite else { return }
+        isScrubbing = false
+        if player.isPlaying {
+            player.seek(target)
+        } else {
+            player.seek(target, resume: true)
+            player.toggle()
+        }
+        barTime = target
+        userScrollPauseUntil = Date().addingTimeInterval(3)
     }
 
     private var lyricsPane: some View {
@@ -949,5 +1068,18 @@ private struct NowPlayingQueueSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+// MARK: - 透明 sheet 背景（让播放页的流动背景一路透到状态栏）
+
+extension View {
+    @ViewBuilder
+    func orbisClearSheetBackground() -> some View {
+        if #available(iOS 16.4, *) {
+            self.presentationBackground(Color.clear)
+        } else {
+            self
+        }
     }
 }
