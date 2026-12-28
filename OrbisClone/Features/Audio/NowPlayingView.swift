@@ -982,7 +982,8 @@ private struct PlayerBackdrop: View {
                     .scaledToFill()
                     .frame(width: size.width, height: size.height)
                     .blur(radius: 64, opaque: true)
-                    .saturation(0.52)
+                    .brightness(0.05)   // 模糊后整体略提亮，避免深色封面把底压成黑
+                    .saturation(0.58)   // 降饱和，只留封面色相做氛围
                     .scaleEffect(1.18) // 模糊后四周留出余量，避免边缘发灰
             } else {
                 LinearGradient(
