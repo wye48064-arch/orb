@@ -950,8 +950,8 @@ private struct PlayerBackdrop: View {
 
                 fluidLight(size: size)
 
-                // 15% 黑色遮罩：只轻压一层保证白字可读，背景色尽量贴近封面主色调
-                Color.black.opacity(0.15)
+                // 5% 黑色遮罩：几乎全透，只在封面高亮区（白衣 / 浅黄门）给白色状态栏与控件留一点对比兜底
+                Color.black.opacity(0.05)
             }
             .frame(width: size.width, height: size.height)
             .clipped()
