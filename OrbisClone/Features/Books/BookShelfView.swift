@@ -35,7 +35,7 @@ struct BookShelfView: View {
 
     var body: some View {
         ZStack {
-            pal.bg.ignoresSafeArea()
+            OrbisBackdrop(pal: pal).ignoresSafeArea()
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     header
@@ -224,9 +224,11 @@ struct HeaderIconButton: View {
                 .font(.system(size: 16, weight: .medium))
                 .foregroundColor(tint ?? pal.ink)
                 .frame(width: 40, height: 40)
-                .background(pal.card)
-                .clipShape(Circle())
-                .overlay(Circle().stroke(pal.line, lineWidth: 0.6))
+                .liquidGlassCircle(
+                    tint: pal.card,
+                    fillOpacity: pal.isDark ? 0.48 : 0.60,
+                    depth: 0.8
+                )
         }
         .buttonStyle(.plain)
     }

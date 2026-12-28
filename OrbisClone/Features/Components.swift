@@ -155,18 +155,18 @@ struct LoadingRow: View {
     }
 }
 
-/// 卡片容器样式
+/// 卡片容器样式（液态玻璃）
 struct CardBackground: ViewModifier {
     @Environment(\.orbis) private var pal
     var corner: CGFloat = 18
 
     func body(content: Content) -> some View {
         content
-            .background(pal.card)
-            .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: corner, style: .continuous)
-                    .stroke(pal.line, lineWidth: 0.6)
+            .liquidGlassCard(
+                corner: corner,
+                tint: pal.card,
+                fillOpacity: pal.isDark ? 0.50 : 0.60,
+                depth: 0.85
             )
     }
 }

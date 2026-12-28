@@ -15,7 +15,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                pal.bg.ignoresSafeArea()
+                OrbisBackdrop(pal: pal).ignoresSafeArea()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         appearanceSection
@@ -422,7 +422,7 @@ struct PinSetupView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                pal.bg.ignoresSafeArea()
+                OrbisBackdrop(pal: pal).ignoresSafeArea()
                 VStack(spacing: 20) {
                     Text(stage == 0 ? "设置 4 位 PIN" : "再次输入确认")
                         .font(.system(.headline, design: .serif))

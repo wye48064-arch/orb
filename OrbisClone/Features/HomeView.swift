@@ -18,7 +18,7 @@ struct HomeView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            pal.bg.ignoresSafeArea()
+            OrbisBackdrop(pal: pal).ignoresSafeArea()
 
             Group {
                 switch tab {
@@ -61,9 +61,9 @@ struct HomeView: View {
         }
     }
 
-    /// 底部栏占位高度（Tab 栏约 56pt，迷你播放条约 62pt）
+    /// 底部栏占位高度（悬浮玻璃 Tab 栏约 56pt，迷你播放条约 64pt，另留一点余量）
     private var bottomBarHeight: CGFloat {
-        player.current != nil ? 122 : 58
+        player.current != nil ? 128 : 62
     }
 }
 
@@ -76,15 +76,18 @@ struct ToastView: View {
             .foregroundColor(.white)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .background(Color.black.opacity(0.82))
-            .clipShape(Capsule())
-            .shadow(color: Color.black.opacity(0.2), radius: 10, y: 4)
+            .liquidGlassCapsule(
+                tint: Color.black.opacity(0.80),
+                fillOpacity: 0.62,
+                depth: 1.3
+            )
     }
 }
 
 struct OrbisTabBar: View {
     @Environment(\.orbis) private var pal
     @Binding var tab: Int
+    @Namespace private var glassNS
 
     private let items: [(String, String)] = [
         ("主页", "sparkles"),
@@ -94,35 +97,61 @@ struct OrbisTabBar: View {
     ]
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 2) {
             ForEach(0..<items.count, id: \.self) { i in
-                Button(action: { tab = i }) {
-                    VStack(spacing: 4) {
-                        Image(systemName: items[i].1)
-                            .font(.system(size: 18, weight: tab == i ? .semibold : .regular))
-                        Text(items[i].0)
-                            .font(.system(size: 10, weight: .medium))
+                let selected = tab == i
+                Button(action: {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                        tab = i
                     }
-                    .foregroundColor(tab == i ? pal.accent : pal.sub)
+                }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: items[i].1)
+                            .font(.system(size: 15, weight: selected ? .semibold : .medium))
+                        Text(items[i].0)
+                            .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundColor(selected ? pal.accent : pal.sub)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
+                    .frame(height: 44)
+                    .background {
+                        if selected {
+                            // 选中态：胶囊玻璃滑块（液态玻璃 tab bar 的聚焦镜片）
+                            Capsule(style: .continuous)
+                                .fill(pal.accent.opacity(pal.isDark ? 0.26 : 0.15))
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(
+                                            LinearGradient(
+                                                colors: [
+                                                    Color.white.opacity(pal.isDark ? 0.50 : 0.95),
+                                                    Color.white.opacity(0.08),
+                                                    pal.accent.opacity(pal.isDark ? 0.35 : 0.22)
+                                                ],
+                                                startPoint: .topLeading,
+                                                endPoint: .bottomTrailing
+                                            ),
+                                            lineWidth: 0.9
+                                        )
+                                )
+                                .shadow(color: pal.accent.opacity(pal.isDark ? 0.28 : 0.16), radius: 8, y: 2)
+                                .matchedGeometryEffect(id: "orbis.tab.glassPill", in: glassNS)
+                        }
+                    }
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.top, 2)
-        .background(
-            pal.card.opacity(0.97)
-                .ignoresSafeArea(edges: .bottom)
+        .padding(4)
+        .liquidGlassCapsule(
+            tint: pal.card,
+            fillOpacity: pal.isDark ? 0.42 : 0.50,
+            depth: 1.5
         )
-        .overlay(
-            Rectangle()
-                .fill(pal.line)
-                .frame(height: 0.6),
-            alignment: .top
-        )
+        .padding(.horizontal, 16)
+        .padding(.bottom, 4)
     }
 }
 
@@ -165,17 +194,16 @@ struct MiniPlayerBar: View {
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(pal.card.opacity(0.97))
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(pal.line, lineWidth: 0.6)
+            .liquidGlassCard(
+                corner: 26,
+                tint: pal.card,
+                fillOpacity: pal.isDark ? 0.46 : 0.54,
+                depth: 1.3
             )
-            .shadow(color: Color.black.opacity(0.08), radius: 8, y: 2)
-            .padding(.horizontal, 12)
-            .padding(.bottom, 6)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
             .contentShape(Rectangle())
             .onTapGesture { showNow = true }
         }
@@ -215,7 +243,7 @@ struct HomeDashboardView: View {
             .padding(.top, 8)
             .padding(.bottom, 24)
         }
-        .background(pal.bg.ignoresSafeArea())
+        .background(OrbisBackdrop(pal: pal).ignoresSafeArea())
         .fullScreenCover(isPresented: $showSearch) {
             UnifiedSearchView()
                 .environmentObject(store)
@@ -277,9 +305,11 @@ struct HomeDashboardView: View {
                     .font(.system(size: 17, weight: .medium))
                     .foregroundColor(pal.ink)
                     .frame(width: 40, height: 40)
-                    .background(pal.card)
-                    .clipShape(Circle())
-                    .overlay(Circle().stroke(pal.line, lineWidth: 0.6))
+                    .liquidGlassCircle(
+                        tint: pal.card,
+                        fillOpacity: pal.isDark ? 0.48 : 0.58,
+                        depth: 0.8
+                    )
             }
             .buttonStyle(.plain)
         }
@@ -339,11 +369,10 @@ struct HomeDashboardView: View {
             }
             .padding(.horizontal, 14)
             .frame(height: 46)
-            .background(pal.card)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(pal.line, lineWidth: 0.6)
+            .liquidGlassCapsule(
+                tint: pal.card,
+                fillOpacity: pal.isDark ? 0.48 : 0.58,
+                depth: 0.9
             )
         }
         .buttonStyle(.plain)
@@ -597,7 +626,25 @@ struct OrbitCard: View {
             }
             .frame(height: 200)
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .overlay {
+                // 玻璃镜缘：顶部亮、底部透的斜向高光描边
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color.white.opacity(0.70), location: 0.0),
+                                .init(color: Color.white.opacity(0.10), location: 0.35),
+                                .init(color: Color.white.opacity(0.06), location: 0.65),
+                                .init(color: Color.white.opacity(0.32), location: 1.0)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1.1
+                    )
+            }
             .shadow(color: Color.black.opacity(0.12), radius: 12, y: 6)
+            .shadow(color: (colors.first ?? .black).opacity(0.22), radius: 18, y: 10)
             .padding(.horizontal, 2)
             .padding(.bottom, 22)
         }

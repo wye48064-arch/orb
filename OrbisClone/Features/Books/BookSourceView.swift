@@ -322,11 +322,11 @@ struct BookSourceRow: View {
                         .foregroundColor(pal.ink)
                         .lineLimit(1)
                     compatChip
-                    if source.kind != "legado" {
+                    if source.kind != "legado" || source.group.hasPrefix("内置") {
                         TagChip(text: "内置", tint: pal.accent)
                     }
                 }
-                Text(source.url)
+                Text(source.group.isEmpty ? source.url : "\(source.group) · \(source.url)")
                     .font(.system(size: 10))
                     .foregroundColor(pal.sub)
                     .lineLimit(1)

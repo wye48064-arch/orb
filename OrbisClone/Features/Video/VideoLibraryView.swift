@@ -27,7 +27,7 @@ struct VideoLibraryView: View {
 
     var body: some View {
         ZStack {
-            pal.bg.ignoresSafeArea()
+            OrbisBackdrop(pal: pal).ignoresSafeArea()
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     header
@@ -107,13 +107,12 @@ struct VideoLibraryView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 14)
             .frame(height: 40)
-            .background(pal.card)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(pal.line, lineWidth: 0.6)
+            .liquidGlassCapsule(
+                tint: pal.card,
+                fillOpacity: pal.isDark ? 0.48 : 0.60,
+                depth: 0.75
             )
 
             Button(action: { runSearch() }) {
@@ -122,8 +121,11 @@ struct VideoLibraryView: View {
                     .foregroundColor(.white)
                     .padding(.horizontal, 16)
                     .frame(height: 40)
-                    .background(pal.accent)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .liquidGlassCapsule(
+                        tint: pal.accent,
+                        fillOpacity: 0.82,
+                        depth: 0.85
+                    )
             }
             .buttonStyle(.plain)
             .disabled(searching || query.trimmingCharacters(in: .whitespaces).isEmpty)

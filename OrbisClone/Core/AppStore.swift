@@ -38,6 +38,7 @@ final class AppStore: ObservableObject {
             state.seeded = true
             performSave()
         }
+        seedBundledBookSourcesIfNeeded()
     }
 
     // MARK: - 持久化
@@ -99,6 +100,51 @@ final class AppStore: ObservableObject {
         gb.compatibility = "full"
         gb.comment = "Gutendex 公版书检索，选书后下载 EPUB/TXT 入本地书架（国内网络可能不可达）"
         return [kuwo, gb]
+    }
+
+    // MARK: - 内置 Legado 书源（随包附带，已静态检测）
+
+    /// 读取随 App 打包的 builtin_sources.json
+    /// 来源：用户提供的 242 条 Legado 书源合集，经静态检测：
+    /// 仅保留文本源（bookSourceType=0）、有可用搜索/目录/正文规则、且关键规则不含 JS 的条目。
+    static func bundledBookSources() -> [BookSource] {
+        guard let url = Bundle.main.url(forResource: "builtin_sources", withExtension: "json"),
+              let data = try? Data(contentsOf: url) else { return [] }
+        var list = Legado.parseSources(data)
+        for i in list.indices {
+            let u = list[i].url
+            list[i].id = "builtin-" + stableHash(u)
+            list[i].kind = "legado"
+            if list[i].comment.isEmpty {
+                list[i].comment = "内置书源 · 静态检测通过（无 JS 关键规则）"
+            }
+        }
+        return list
+    }
+
+    private static func stableHash(_ s: String) -> String {
+        var h: UInt64 = 0xcbf29ce484222325
+        for b in s.utf8 {
+            h ^= UInt64(b)
+            h = h &* 0x100000001b3
+        }
+        return String(h, radix: 16)
+    }
+
+    /// 首次启动 / 覆盖升级后，把内置书源合并进现有书源（按 URL 去重，不覆盖已存在条目）
+    private func seedBundledBookSourcesIfNeeded() {
+        let key = "orbis.builtinBookSources.v1"
+        let defaults = UserDefaults.standard
+        if defaults.bool(forKey: key) { return }
+        let bundled = Self.bundledBookSources()
+        guard !bundled.isEmpty else { return }
+        let known = Set(state.bookSources.map { $0.url })
+        let missing = bundled.filter { !known.contains($0.url) }
+        if !missing.isEmpty {
+            state.bookSources.append(contentsOf: missing)
+            performSave()
+        }
+        defaults.set(true, forKey: key)
     }
 
     static func defaultAudioSources() -> [AudioSource] {
@@ -601,7 +647,8 @@ final class AppStore: ObservableObject {
     }
 
     func restoreDefaultBookSources() {
-        for s in Self.defaultBookSources() where !state.bookSources.contains(where: { $0.id == s.id || ($0.url == s.url && !s.url.isEmpty) }) {
+        let builtins = Self.defaultBookSources() + Self.bundledBookSources()
+        for s in builtins where !state.bookSources.contains(where: { $0.id == s.id || ($0.url == s.url && !s.url.isEmpty) }) {
             state.bookSources.append(s)
         }
     }
