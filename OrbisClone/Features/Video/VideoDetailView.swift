@@ -45,6 +45,12 @@ struct VideoDetailView: View {
             .navigationTitle(detail?.title.isEmpty == false ? (detail?.title ?? brief.title) : brief.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button(action: toggleFavorite) {
+                        Image(systemName: isFavorite ? "heart.fill" : "heart")
+                            .foregroundColor(isFavorite ? Color.red : pal.accent)
+                    }
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("完成") { dismiss() }
                         .foregroundColor(pal.accent)
@@ -270,6 +276,33 @@ struct VideoDetailView: View {
 
     private var historyForBook: VideoHistory? {
         store.videoHistory(sourceId: source.id, vodId: brief.vodId)
+    }
+
+    private var isFavorite: Bool {
+        store.isVideoFavorite(sourceId: source.id, vodId: brief.vodId)
+    }
+
+    private func toggleFavorite() {
+        if store.state.hapticsEnabled { Haptics.tap() }
+        let fav = VideoFavorite(
+            id: "\(source.id)|\(brief.vodId)",
+            sourceId: source.id,
+            sourceName: source.name,
+            vodId: brief.vodId,
+            title: brief.title,
+            poster: brief.poster,
+            remark: brief.remark,
+            year: brief.year,
+            area: brief.area,
+            typeName: brief.typeName,
+            actor: brief.actor,
+            director: brief.director,
+            brief: brief.brief,
+            score: brief.score,
+            categoryId: brief.categoryId,
+            addedAt: Date()
+        )
+        store.toggleVideoFavorite(fav)
     }
 
     private func isCurrentEpisode(lineIndex: Int, episodeIndex: Int, url: String) -> Bool {

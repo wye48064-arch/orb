@@ -6,11 +6,22 @@ struct BookRef: Identifiable {
 
 // MARK: - 根视图（底部导航 + 迷你播放条 + 全局提示）
 
+enum OrbisTabs {
+    static let items: [(title: String, icon: String)] = [
+        ("主页", "sparkles"),
+        ("书库", "books.vertical"),
+        ("音库", "music.note"),
+        ("影库", "play.rectangle")
+    ]
+}
+
 struct HomeView: View {
     @EnvironmentObject var store: AppStore
     @EnvironmentObject var player: AudioPlayer
     @State private var tab: Int = 0
     @State private var showNow = false
+    @State private var tabBarCollapsed = false
+    @State private var didRestoreTab = false
 
     private var pal: OrbisPalette {
         OrbisTheme.palette(theme: store.state.theme, accentHex: store.state.accentHex, monet: store.state.monet)
@@ -29,6 +40,11 @@ struct HomeView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .simultaneousGesture(
+                // 监听主内容区的上下滑动，用于底栏“伸缩”：下滑收起为小胶囊，上滑展开
+                DragGesture(minimumDistance: 14)
+                    .onChanged { value in handleContentDrag(value.translation) }
+            )
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 // 只占位，不随键盘移动；真正的底栏独立悬浮在最下方
                 Color.clear.frame(height: bottomBarHeight)
@@ -36,10 +52,23 @@ struct HomeView: View {
 
             // 底部栏（迷你播放条 + Tab 栏）：忽略键盘安全区，输入法弹出时固定在屏幕底部不被顶起
             VStack(spacing: 0) {
-                if player.current != nil {
+                if player.current != nil && !store.state.hideMiniPlayer && !tabBarCollapsed {
                     MiniPlayerBar(showNow: $showNow)
                 }
-                OrbisTabBar(tab: $tab)
+                if tabBarCollapsed {
+                    CollapsedTabBar(title: currentTabTitle, icon: currentTabIcon) {
+                        if store.state.hapticsEnabled { Haptics.tap() }
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                            tabBarCollapsed = false
+                        }
+                    }
+                } else {
+                    OrbisTabBar(
+                        tab: $tab,
+                        showLabels: store.state.tabBarShowLabels,
+                        useGlass: store.state.tabBarGlass
+                    )
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -53,6 +82,31 @@ struct HomeView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: store.toast)
+        .onAppear {
+            if !didRestoreTab {
+                didRestoreTab = true
+                if store.state.rememberLastTab {
+                    tab = min(max(store.state.lastTab, 0), OrbisTabs.items.count - 1)
+                }
+            }
+        }
+        .onChange(of: tab) { newValue in
+            if store.state.rememberLastTab {
+                store.state.lastTab = newValue
+            }
+            if tabBarCollapsed {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                    tabBarCollapsed = false
+                }
+            }
+        }
+        .onChange(of: store.state.tabBarAutoCollapse) { enabled in
+            if !enabled && tabBarCollapsed {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                    tabBarCollapsed = false
+                }
+            }
+        }
         .fullScreenCover(isPresented: $showNow) {
             NowPlayingView()
                 .environmentObject(store)
@@ -61,9 +115,41 @@ struct HomeView: View {
         }
     }
 
+    private var currentTabIndex: Int {
+        min(max(tab, 0), OrbisTabs.items.count - 1)
+    }
+
+    private var currentTabTitle: String {
+        OrbisTabs.items[currentTabIndex].title
+    }
+
+    private var currentTabIcon: String {
+        OrbisTabs.items[currentTabIndex].icon
+    }
+
     /// 底部栏占位高度（悬浮玻璃 Tab 栏约 56pt，迷你播放条约 64pt，另留一点余量）
     private var bottomBarHeight: CGFloat {
-        player.current != nil ? 128 : 62
+        if tabBarCollapsed { return 58 }
+        let mini = (player.current != nil && !store.state.hideMiniPlayer) ? 66 : 0
+        return 62 + mini
+    }
+
+    private func handleContentDrag(_ translation: CGSize) {
+        guard store.state.tabBarAutoCollapse else { return }
+        guard abs(translation.height) > abs(translation.width) else { return }
+        if translation.height < -28 {
+            if !tabBarCollapsed {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                    tabBarCollapsed = true
+                }
+            }
+        } else if translation.height > 20 {
+            if tabBarCollapsed {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                    tabBarCollapsed = false
+                }
+            }
+        }
     }
 }
 
@@ -85,32 +171,53 @@ struct ToastView: View {
 }
 
 struct OrbisTabBar: View {
+    @EnvironmentObject var store: AppStore
     @Environment(\.orbis) private var pal
     @Binding var tab: Int
+    var showLabels: Bool = true
+    var useGlass: Bool = true
     @Namespace private var glassNS
 
-    private let items: [(String, String)] = [
-        ("主页", "sparkles"),
-        ("书库", "books.vertical"),
-        ("音库", "music.note"),
-        ("影库", "play.rectangle")
-    ]
+    private var items: [(title: String, icon: String)] { OrbisTabs.items }
 
     var body: some View {
+        Group {
+            if useGlass {
+                barContent
+                    .liquidGlassCapsule(
+                        fillOpacity: 0.50,
+                        depth: 0.8
+                    )
+            } else {
+                barContent
+                    .background {
+                        Capsule(style: .continuous)
+                            .fill(pal.card.opacity(pal.isDark ? 0.95 : 0.97))
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(pal.line, lineWidth: 0.8)
+                            )
+                            .shadow(color: Color.black.opacity(pal.isDark ? 0.26 : 0.07), radius: 8, y: 3)
+                    }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 4)
+    }
+
+    private var barContent: some View {
         HStack(spacing: 2) {
             ForEach(0..<items.count, id: \.self) { i in
                 let selected = tab == i
-                Button(action: {
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                        tab = i
-                    }
-                }) {
+                Button(action: { select(i) }) {
                     HStack(spacing: 4) {
-                        Image(systemName: items[i].1)
+                        Image(systemName: items[i].icon)
                             .font(.system(size: 15, weight: selected ? .semibold : .medium))
-                        Text(items[i].0)
-                            .font(.system(size: 11, weight: selected ? .semibold : .medium))
-                            .lineLimit(1)
+                        if showLabels {
+                            Text(items[i].title)
+                                .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                                .lineLimit(1)
+                        }
                     }
                     .foregroundColor(selected ? pal.accent : pal.sub)
                     .frame(maxWidth: .infinity)
@@ -133,12 +240,46 @@ struct OrbisTabBar: View {
             }
         }
         .padding(4)
-        .liquidGlassCapsule(
-            fillOpacity: 0.50,
-            depth: 0.8
-        )
-        .padding(.horizontal, 16)
-        .padding(.bottom, 4)
+    }
+
+    private func select(_ i: Int) {
+        guard tab != i else { return }
+        if store.state.hapticsEnabled { Haptics.tap() }
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+            tab = i
+        }
+    }
+}
+
+/// 底栏收起后的小胶囊：显示当前标签图标与名称，点按或上滑展开
+struct CollapsedTabBar: View {
+    @Environment(\.orbis) private var pal
+    let title: String
+    let icon: String
+    let expand: () -> Void
+
+    var body: some View {
+        Button(action: expand) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 9, weight: .bold))
+                    .opacity(0.55)
+            }
+            .foregroundColor(pal.accent)
+            .padding(.horizontal, 16)
+            .frame(height: 44)
+            .liquidGlassCapsule(
+                fillOpacity: 0.52,
+                depth: 0.8,
+                interactive: true
+            )
+        }
+        .buttonStyle(.plain)
+        .padding(.bottom, 6)
     }
 }
 
@@ -218,7 +359,9 @@ struct HomeDashboardView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 header
-                orbitCards
+                if store.state.homeShowOrbitCards {
+                    orbitCards
+                }
                 searchBar
                 continueReading
                 recentListening
@@ -502,21 +645,15 @@ struct HomeDashboardView: View {
     }
 
     private func openHistory(_ h: VideoHistory) {
-        guard let src = store.state.videoSources.first(where: { $0.id == h.sourceId }) else {
-            store.showToast("该记录对应的影视源已删除")
-            return
-        }
+        guard openingHistoryId == nil else { return }
         openingHistoryId = h.id
         Task {
-            let detail = await VideoService.fetchDetail(source: src, vodId: h.vodId)
+            let ctx = await orbisHistoryContext(h, store: store)
             openingHistoryId = nil
-            if let ctx = VideoService.makeContext(
-                source: src, vodId: h.vodId, title: h.title, poster: h.poster,
-                detail: detail, lineIndex: h.lineIndex, episodeIndex: h.episodeIndex, preferURL: h.url
-            ) {
+            if let ctx = ctx {
                 playCtx = ctx
             } else {
-                store.showToast("无法恢复播放：片源详情获取失败")
+                store.showToast("无法恢复播放：片源详情获取失败或片源已删除")
             }
         }
     }

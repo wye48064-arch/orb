@@ -145,6 +145,40 @@ enum Fmt {
         }
         return f.string(from: d)
     }
+
+    static func speed(_ v: Double) -> String {
+        if abs(v - 0.75) < 0.01 { return "0.75x" }
+        if abs(v - 1.25) < 0.01 { return "1.25x" }
+        return String(format: "%.1fx", v)
+    }
+
+    static func fileSize(_ bytes: Int64) -> String {
+        if bytes <= 0 { return "未知大小" }
+        let f = ByteCountFormatter()
+        f.countStyle = .file
+        return f.string(fromByteCount: bytes)
+    }
+
+    static func shortDuration(_ s: Double) -> String {
+        if !s.isFinite || s <= 0 { return "" }
+        let t = Int(s)
+        if t >= 3600 { return String(format: "%d 小时 %d 分", t / 3600, (t % 3600) / 60) }
+        if t >= 60 { return "\(t / 60) 分钟" }
+        return "\(t) 秒"
+    }
+}
+
+enum Haptics {
+    static func tap() {
+        let g = UIImpactFeedbackGenerator(style: .soft)
+        g.prepare()
+        g.impactOccurred()
+    }
+
+    static func success() {
+        let g = UINotificationFeedbackGenerator()
+        g.notificationOccurred(.success)
+    }
 }
 
 struct PaletteKey: EnvironmentKey {

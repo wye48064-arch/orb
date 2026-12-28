@@ -173,6 +173,39 @@ struct VideoHistory: Codable, Hashable, Identifiable {
     var updatedAt: Date = Date()
 }
 
+// MARK: - 影视收藏
+
+struct VideoFavorite: Codable, Hashable, Identifiable {
+    var id: String = UUID().uuidString
+    var sourceId: String = ""
+    var sourceName: String = ""
+    var vodId: String = ""
+    var title: String = ""
+    var poster: String = ""
+    var remark: String = ""
+    var year: String = ""
+    var area: String = ""
+    var typeName: String = ""
+    var actor: String = ""
+    var director: String = ""
+    var brief: String = ""
+    var score: String = ""
+    var categoryId: String = ""
+    var addedAt: Date = Date()
+}
+
+// MARK: - 本地视频 / 相册视频
+
+struct LocalVideo: Codable, Hashable, Identifiable {
+    var id: String = UUID().uuidString
+    var title: String = ""
+    var fileName: String = ""
+    var sizeBytes: Int64 = 0
+    /// files = 系统文件导入；photos = 相册导入
+    var origin: String = "files"
+    var addedAt: Date = Date()
+}
+
 // MARK: - 全局状态
 
 struct AppState: Codable {
@@ -186,12 +219,114 @@ struct AppState: Codable {
     var favorites: [Song] = []
     var recentSongs: [Song] = []
     var videoHistory: [VideoHistory] = []
+    var videoFavorites: [VideoFavorite] = []
     var pin: String = ""
     var privacyBlur: Bool = true
     var fontSize: Double = 18
     var lineHeight: Double = 1.8
     var readerTheme: String = "paper"    // paper / sepia / night / green
     var seeded: Bool = false
+
+    // 导航与底栏
+    var tabBarAutoCollapse: Bool = true
+    var tabBarShowLabels: Bool = true
+    var tabBarGlass: Bool = true
+    var hideMiniPlayer: Bool = false
+    var rememberLastTab: Bool = true
+    var lastTab: Int = 0
+    var hapticsEnabled: Bool = true
+    // 主页
+    var homeShowOrbitCards: Bool = true
+    // 影视播放（参考 KSPlayer / SenPlayer 的设置项）
+    var videoAutoNext: Bool = true
+    var videoSpeed: Double = 1.0
+    var videoAspectFill: Bool = false
+    var videoResume: Bool = true
+    var videoSeekSeconds: Double = 10
+    var videoKeepAwake: Bool = true
+    // 本地视频 / 相册视频
+    var localVideos: [LocalVideo] = []
+
+    enum CodingKeys: String, CodingKey {
+        case theme, accentHex, monet, bookSources, audioSources, videoSources, books, favorites, recentSongs, videoHistory, videoFavorites, pin, privacyBlur, fontSize, lineHeight, readerTheme, seeded
+        case tabBarAutoCollapse, tabBarShowLabels, tabBarGlass, hideMiniPlayer, rememberLastTab, lastTab, hapticsEnabled
+        case homeShowOrbitCards, videoAutoNext, videoSpeed, videoAspectFill, videoResume, videoSeekSeconds, videoKeepAwake, localVideos
+    }
+}
+
+// 自定义解码：旧版 store.json / 备份文件缺少新字段时自动使用默认值，避免升级后数据丢失
+extension AppState {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        theme = try c.decodeIfPresent(String.self, forKey: .theme) ?? "paper"
+        accentHex = try c.decodeIfPresent(String.self, forKey: .accentHex) ?? "9a7b4f"
+        monet = try c.decodeIfPresent(Bool.self, forKey: .monet) ?? true
+        bookSources = try c.decodeIfPresent([BookSource].self, forKey: .bookSources) ?? []
+        audioSources = try c.decodeIfPresent([AudioSource].self, forKey: .audioSources) ?? []
+        videoSources = try c.decodeIfPresent([VideoSource].self, forKey: .videoSources) ?? []
+        books = try c.decodeIfPresent([Book].self, forKey: .books) ?? []
+        favorites = try c.decodeIfPresent([Song].self, forKey: .favorites) ?? []
+        recentSongs = try c.decodeIfPresent([Song].self, forKey: .recentSongs) ?? []
+        videoHistory = try c.decodeIfPresent([VideoHistory].self, forKey: .videoHistory) ?? []
+        videoFavorites = try c.decodeIfPresent([VideoFavorite].self, forKey: .videoFavorites) ?? []
+        pin = try c.decodeIfPresent(String.self, forKey: .pin) ?? ""
+        privacyBlur = try c.decodeIfPresent(Bool.self, forKey: .privacyBlur) ?? true
+        fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? 18
+        lineHeight = try c.decodeIfPresent(Double.self, forKey: .lineHeight) ?? 1.8
+        readerTheme = try c.decodeIfPresent(String.self, forKey: .readerTheme) ?? "paper"
+        seeded = try c.decodeIfPresent(Bool.self, forKey: .seeded) ?? false
+        tabBarAutoCollapse = try c.decodeIfPresent(Bool.self, forKey: .tabBarAutoCollapse) ?? true
+        tabBarShowLabels = try c.decodeIfPresent(Bool.self, forKey: .tabBarShowLabels) ?? true
+        tabBarGlass = try c.decodeIfPresent(Bool.self, forKey: .tabBarGlass) ?? true
+        hideMiniPlayer = try c.decodeIfPresent(Bool.self, forKey: .hideMiniPlayer) ?? false
+        rememberLastTab = try c.decodeIfPresent(Bool.self, forKey: .rememberLastTab) ?? true
+        lastTab = try c.decodeIfPresent(Int.self, forKey: .lastTab) ?? 0
+        hapticsEnabled = try c.decodeIfPresent(Bool.self, forKey: .hapticsEnabled) ?? true
+        homeShowOrbitCards = try c.decodeIfPresent(Bool.self, forKey: .homeShowOrbitCards) ?? true
+        videoAutoNext = try c.decodeIfPresent(Bool.self, forKey: .videoAutoNext) ?? true
+        videoSpeed = try c.decodeIfPresent(Double.self, forKey: .videoSpeed) ?? 1.0
+        videoAspectFill = try c.decodeIfPresent(Bool.self, forKey: .videoAspectFill) ?? false
+        videoResume = try c.decodeIfPresent(Bool.self, forKey: .videoResume) ?? true
+        videoSeekSeconds = try c.decodeIfPresent(Double.self, forKey: .videoSeekSeconds) ?? 10
+        videoKeepAwake = try c.decodeIfPresent(Bool.self, forKey: .videoKeepAwake) ?? true
+        localVideos = try c.decodeIfPresent([LocalVideo].self, forKey: .localVideos) ?? []
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(theme, forKey: .theme)
+        try c.encode(accentHex, forKey: .accentHex)
+        try c.encode(monet, forKey: .monet)
+        try c.encode(bookSources, forKey: .bookSources)
+        try c.encode(audioSources, forKey: .audioSources)
+        try c.encode(videoSources, forKey: .videoSources)
+        try c.encode(books, forKey: .books)
+        try c.encode(favorites, forKey: .favorites)
+        try c.encode(recentSongs, forKey: .recentSongs)
+        try c.encode(videoHistory, forKey: .videoHistory)
+        try c.encode(videoFavorites, forKey: .videoFavorites)
+        try c.encode(pin, forKey: .pin)
+        try c.encode(privacyBlur, forKey: .privacyBlur)
+        try c.encode(fontSize, forKey: .fontSize)
+        try c.encode(lineHeight, forKey: .lineHeight)
+        try c.encode(readerTheme, forKey: .readerTheme)
+        try c.encode(seeded, forKey: .seeded)
+        try c.encode(tabBarAutoCollapse, forKey: .tabBarAutoCollapse)
+        try c.encode(tabBarShowLabels, forKey: .tabBarShowLabels)
+        try c.encode(tabBarGlass, forKey: .tabBarGlass)
+        try c.encode(hideMiniPlayer, forKey: .hideMiniPlayer)
+        try c.encode(rememberLastTab, forKey: .rememberLastTab)
+        try c.encode(lastTab, forKey: .lastTab)
+        try c.encode(hapticsEnabled, forKey: .hapticsEnabled)
+        try c.encode(homeShowOrbitCards, forKey: .homeShowOrbitCards)
+        try c.encode(videoAutoNext, forKey: .videoAutoNext)
+        try c.encode(videoSpeed, forKey: .videoSpeed)
+        try c.encode(videoAspectFill, forKey: .videoAspectFill)
+        try c.encode(videoResume, forKey: .videoResume)
+        try c.encode(videoSeekSeconds, forKey: .videoSeekSeconds)
+        try c.encode(videoKeepAwake, forKey: .videoKeepAwake)
+        try c.encode(localVideos, forKey: .localVideos)
+    }
 }
 
 // MARK: - 在线搜索结果

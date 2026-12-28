@@ -11,6 +11,7 @@ final class AppStore: ObservableObject {
     let baseDir: URL
     let coversDir: URL
     let booksDir: URL
+    let videosDir: URL
     private let storeURL: URL
     private var saveWork: DispatchWorkItem?
 
@@ -20,11 +21,14 @@ final class AppStore: ObservableObject {
         let base = docs.appendingPathComponent("Orbis", isDirectory: true)
         let covers = base.appendingPathComponent("covers", isDirectory: true)
         let books = base.appendingPathComponent("books", isDirectory: true)
+        let videos = base.appendingPathComponent("videos", isDirectory: true)
         try? FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: videos, withIntermediateDirectories: true)
         baseDir = base
         coversDir = covers
         booksDir = books
+        videosDir = videos
         storeURL = base.appendingPathComponent("store.json")
 
         var loaded = AppState()
@@ -617,6 +621,62 @@ final class AppStore: ObservableObject {
         state.videoHistory.removeAll { $0.vodId == vodId && $0.sourceId == sourceId }
     }
 
+    // MARK: - 影库：影视收藏
+
+    func isVideoFavorite(sourceId: String, vodId: String) -> Bool {
+        state.videoFavorites.contains(where: { $0.sourceId == sourceId && $0.vodId == vodId })
+    }
+
+    func toggleVideoFavorite(_ fav: VideoFavorite) {
+        if state.videoFavorites.contains(where: { $0.sourceId == fav.sourceId && $0.vodId == fav.vodId }) {
+            state.videoFavorites.removeAll { $0.sourceId == fav.sourceId && $0.vodId == fav.vodId }
+            showToast("已取消影视收藏")
+        } else {
+            state.videoFavorites.insert(fav, at: 0)
+            showToast("已收藏到我的影视")
+        }
+    }
+
+    func removeVideoFavorite(sourceId: String, vodId: String) {
+        state.videoFavorites.removeAll { $0.sourceId == sourceId && $0.vodId == vodId }
+    }
+
+    // MARK: - 影库：本地视频 / 相册视频
+
+    func localVideoURL(_ v: LocalVideo) -> URL {
+        videosDir.appendingPathComponent(v.fileName)
+    }
+
+    func importLocalVideo(from url: URL, origin: String = "files") -> LocalVideo? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return nil }
+        var v = LocalVideo()
+        v.id = UUID().uuidString
+        let ext = url.pathExtension.isEmpty ? "mp4" : url.pathExtension.lowercased()
+        let name = url.deletingPathExtension().lastPathComponent
+        v.title = name.isEmpty ? "未命名视频" : name
+        v.fileName = v.id + "." + ext
+        v.origin = origin
+        let dest = videosDir.appendingPathComponent(v.fileName)
+        do {
+            try fm.copyItem(at: url, to: dest)
+            let attrs = try? fm.attributesOfItem(atPath: dest.path)
+            v.sizeBytes = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            v.addedAt = Date()
+            state.localVideos.insert(v, at: 0)
+            return v
+        } catch {
+            return nil
+        }
+    }
+
+    func removeLocalVideo(_ v: LocalVideo) {
+        try? FileManager.default.removeItem(at: localVideoURL(v))
+        state.localVideos.removeAll { $0.id == v.id }
+    }
+
     // MARK: - 源开关 / 删除
 
     func setBookSourceEnabled(_ id: String, _ v: Bool) {
@@ -697,9 +757,12 @@ final class AppStore: ObservableObject {
 
     func clearAllData() {
         for b in state.books { deleteBookFiles(b) }
+        for v in state.localVideos { try? FileManager.default.removeItem(at: localVideoURL(v)) }
         state = AppState()
         seedDefaults()
         state.seeded = true
+        UserDefaults.standard.set(false, forKey: "orbis.builtinBookSources.v1")
+        seedBundledBookSourcesIfNeeded()
         save()
     }
 }

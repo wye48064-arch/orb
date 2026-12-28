@@ -1,9 +1,36 @@
 import SwiftUI
 import AVKit
+import UIKit
 
 extension Array {
     subscript(safe index: Int) -> Element? {
         return index >= 0 && index < count ? self[index] : nil
+    }
+}
+
+/// 自定义 AVPlayerLayer 容器：可切换 适应 / 填充 显示比例（VideoPlayer 默认无法控制 videoGravity）
+struct OrbisPlayerLayerView: UIViewRepresentable {
+    let player: AVPlayer
+    let aspectFill: Bool
+
+    func makeUIView(context: Context) -> PlayerContainerView {
+        let v = PlayerContainerView()
+        v.backgroundColor = .black
+        v.playerLayer.player = player
+        v.playerLayer.videoGravity = aspectFill ? .resizeAspectFill : .resizeAspect
+        return v
+    }
+
+    func updateUIView(_ uiView: PlayerContainerView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+        uiView.playerLayer.videoGravity = aspectFill ? .resizeAspectFill : .resizeAspect
+    }
+
+    final class PlayerContainerView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
     }
 }
 
@@ -21,10 +48,13 @@ struct VideoPlayerView: View {
     @State private var loading = true
     @State private var errorText: String = ""
     @State private var lastSavedTime: Double = 0
+    @State private var seekHint: String?
 
     @State private var timeObserver: Any?
     @State private var endObserver: NSObjectProtocol?
     @State private var statusObserver: NSKeyValueObservation?
+
+    private let speedOptions: [Double] = [0.75, 1.0, 1.25, 1.5, 2.0]
 
     init(ctx: PlayContext) {
         _ctx = State(initialValue: ctx)
@@ -35,12 +65,24 @@ struct VideoPlayerView: View {
             Color.black.ignoresSafeArea()
 
             if let p = player {
-                VideoPlayer(player: p)
+                OrbisPlayerLayerView(player: p, aspectFill: store.state.videoAspectFill)
                     .ignoresSafeArea()
             } else if loading {
                 ProgressView()
                     .tint(.white)
                     .scaleEffect(1.3)
+            }
+
+            if let hint = seekHint {
+                Text(hint)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(Color.black.opacity(0.58))
+                    .clipShape(Capsule())
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
             }
 
             if !errorText.isEmpty {
@@ -75,21 +117,36 @@ struct VideoPlayerView: View {
 
             if showControls {
                 controlsOverlay
+                    .transition(.opacity)
             } else {
-                Color.black.opacity(0.001)
-                    .ignoresSafeArea()
-                    .onTapGesture {
-                        withAnimation(.easeInOut(duration: 0.18)) { showControls = true }
-                    }
+                GeometryReader { geo in
+                    Color.black.opacity(0.001)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            withAnimation(.easeInOut(duration: 0.18)) { showControls = true }
+                        }
+                        .highPriorityGesture(
+                            SpatialTapGesture(count: 2)
+                                .onEnded { value in
+                                    let dir: Int = value.location.x < geo.size.width / 2 ? -1 : 1
+                                    doubleTapSeek(dir)
+                                }
+                        )
+                }
+                .ignoresSafeArea()
             }
         }
         .statusBarHidden(true)
         .onAppear {
+            if store.state.videoKeepAwake {
+                UIApplication.shared.isIdleTimerDisabled = true
+            }
             loadCurrent()
         }
         .onDisappear {
             saveHistory()
             cleanup()
+            UIApplication.shared.isIdleTimerDisabled = false
         }
     }
 
@@ -104,12 +161,12 @@ struct VideoPlayerView: View {
                 }
 
             VStack(spacing: 0) {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     Button(action: { dismissPlayer() }) {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundColor(.white)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 36, height: 40)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -124,7 +181,39 @@ struct VideoPlayerView: View {
                             .foregroundColor(.white.opacity(0.7))
                             .lineLimit(1)
                     }
-                    Spacer()
+                    .layoutPriority(1)
+
+                    Spacer(minLength: 2)
+
+                    // 倍速（KSPlayer 风格：播放页直接切换）
+                    Button(action: cycleSpeed) {
+                        Text(Fmt.speed(store.state.videoSpeed))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 46, height: 30)
+                            .background(Color.white.opacity(0.16))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    // 画面比例：适应 / 填充
+                    Button(action: toggleAspect) {
+                        Image(systemName: store.state.videoAspectFill ? "rectangle.inset.filled" : "rectangle")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 32, height: 34)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(action: toggleFavorite) {
+                        Image(systemName: isFavorite ? "heart.fill" : "heart")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(isFavorite ? Color(hex: "ff5a6e") : .white)
+                            .frame(width: 32, height: 34)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 12)
                 .padding(.top, 4)
@@ -229,6 +318,10 @@ struct VideoPlayerView: View {
         return ctx.episodeIndex + 1 < line.episodes.count
     }
 
+    private var isFavorite: Bool {
+        store.isVideoFavorite(sourceId: ctx.sourceId, vodId: ctx.vodId)
+    }
+
     // MARK: 播放控制
 
     private func loadCurrent() {
@@ -262,7 +355,7 @@ struct VideoPlayerView: View {
                     self.loading = false
                     if d.isFinite && d > 0 { self.duration = d }
                     self.applyResume(p: p)
-                    p.play()
+                    p.playImmediately(atRate: Float(self.store.state.videoSpeed))
                     self.isPlaying = true
                 } else if status == .failed {
                     self.loading = false
@@ -292,13 +385,14 @@ struct VideoPlayerView: View {
             self.isPlaying = false
             if self.duration > 0 { self.currentTime = self.duration }
             self.saveHistory()
-            if self.hasNext {
+            if self.hasNext && self.store.state.videoAutoNext {
                 self.playNext()
             }
         }
     }
 
     private func applyResume(p: AVPlayer) {
+        guard store.state.videoResume else { return }
         guard let ep = currentEpisode else { return }
         guard let h = store.videoHistory(sourceId: ctx.sourceId, vodId: ctx.vodId) else { return }
         if h.url == ep.url && h.progress > 3 {
@@ -316,7 +410,7 @@ struct VideoPlayerView: View {
             isPlaying = false
             saveHistory()
         } else {
-            p.play()
+            p.playImmediately(atRate: Float(store.state.videoSpeed))
             isPlaying = true
         }
     }
@@ -325,6 +419,50 @@ struct VideoPlayerView: View {
         let time = CMTime(seconds: max(0, t), preferredTimescale: 600)
         player?.seek(to: time)
         currentTime = max(0, t)
+    }
+
+    private func doubleTapSeek(_ direction: Int) {
+        let step = store.state.videoSeekSeconds
+        let target = min(max(0, currentTime + Double(direction) * step), max(duration, 0))
+        seek(target)
+        if store.state.hapticsEnabled { Haptics.tap() }
+        let hint = "\(direction > 0 ? "快进" : "快退") \(Int(step)) 秒"
+        withAnimation(.easeInOut(duration: 0.15)) { seekHint = hint }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            if self.seekHint == hint {
+                withAnimation(.easeInOut(duration: 0.2)) { self.seekHint = nil }
+            }
+        }
+    }
+
+    private func cycleSpeed() {
+        let cur = store.state.videoSpeed
+        let idx = speedOptions.firstIndex(where: { abs($0 - cur) < 0.01 }) ?? 1
+        let next = speedOptions[(idx + 1) % speedOptions.count]
+        store.state.videoSpeed = next
+        if isPlaying, let p = player {
+            p.rate = Float(next)
+        }
+        if store.state.hapticsEnabled { Haptics.tap() }
+    }
+
+    private func toggleAspect() {
+        store.state.videoAspectFill.toggle()
+        if store.state.hapticsEnabled { Haptics.tap() }
+    }
+
+    private func toggleFavorite() {
+        if store.state.hapticsEnabled { Haptics.tap() }
+        let fav = VideoFavorite(
+            id: "\(ctx.sourceId)|\(ctx.vodId)",
+            sourceId: ctx.sourceId,
+            sourceName: ctx.sourceName,
+            vodId: ctx.vodId,
+            title: ctx.title,
+            poster: ctx.poster,
+            addedAt: Date()
+        )
+        store.toggleVideoFavorite(fav)
     }
 
     private func playNext() {
