@@ -11,6 +11,7 @@ struct AudioLibraryView: View {
     @State private var searching = false
     @State private var searched = false
     @State private var showSources = false
+    @State private var selectedAudioSourceId = ""   // "" 表示全部已启用音源
 
     var body: some View {
         ZStack {
@@ -44,18 +45,66 @@ struct AudioLibraryView: View {
     // MARK: 头部
 
     private var header: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 8) {
+                // 左上角音源切换胶囊（与影库 / 书库保持一致）
+                Menu {
+                    Button { selectedAudioSourceId = "" } label: { Label("全部已启用音源", systemImage: "waveform") }
+                    Divider()
+                    ForEach(store.state.audioSources.filter { $0.enabled }) { s in
+                        Button { selectedAudioSourceId = s.id } label: { Label(s.name, systemImage: "music.note") }
+                    }
+                    Divider()
+                    Button { showSources = true } label: { Label("音源管理", systemImage: "slider.horizontal.3") }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "music.note.list")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(pal.accent)
+                        Text(activeSourceName)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(pal.ink)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(pal.sub)
+                    }
+                    .padding(.horizontal, 13)
+                    .frame(height: 38)
+                    .liquidGlassCapsule(fillOpacity: 0.5, depth: 0.6, interactive: true)
+                }
+                Spacer(minLength: 4)
+                HeaderIconButton(symbol: "waveform", tint: pal.accent) { showSources = true }
+            }
+            VStack(alignment: .leading, spacing: 3) {
                 Text("音库")
-                    .font(.system(size: 30, weight: .semibold, design: .serif))
+                    .font(.system(size: 34, weight: .bold, design: .rounded))
                     .foregroundColor(pal.ink)
                 Text("\(store.state.audioSources.filter { $0.enabled }.count) 个启用音源 · \(store.state.favorites.count) 首收藏")
                     .font(.system(size: 12))
                     .foregroundColor(pal.sub)
             }
-            Spacer()
-            HeaderIconButton(symbol: "waveform", tint: pal.accent) { showSources = true }
         }
+    }
+
+    private var enabledAudioSources: [AudioSource] {
+        store.state.audioSources.filter { $0.enabled }
+    }
+
+    private var activeAudioSources: [AudioSource] {
+        if !selectedAudioSourceId.isEmpty,
+           let picked = enabledAudioSources.first(where: { $0.id == selectedAudioSourceId }) {
+            return [picked]
+        }
+        return enabledAudioSources
+    }
+
+    private var activeSourceName: String {
+        if !selectedAudioSourceId.isEmpty,
+           let picked = enabledAudioSources.first(where: { $0.id == selectedAudioSourceId }) {
+            return picked.name
+        }
+        return enabledAudioSources.isEmpty ? "全部音源" : "全部音源"
     }
 
     // MARK: 模式切换
@@ -160,7 +209,7 @@ struct AudioLibraryView: View {
                 EmptyHint(
                     icon: "waveform",
                     title: "搜一首歌",
-                    detail: "会同时检索所有已启用音源：网易云直连、Apple iTunes 试听、GD 聚合音源与自定义音源"
+                    detail: "当前音源：\(activeSourceName)（可在左上角切换）。支持网易云直连、Apple iTunes 试听、GD 聚合音源与自定义音源"
                 )
                 .cardStyle()
             }
@@ -232,7 +281,7 @@ struct AudioLibraryView: View {
         searching = true
         searched = false
         results = []
-        let sources = store.state.audioSources.filter { $0.enabled }
+        let sources = activeAudioSources
         if sources.isEmpty {
             searching = false
             store.showToast("没有启用的音源，请先去音源管理开启")

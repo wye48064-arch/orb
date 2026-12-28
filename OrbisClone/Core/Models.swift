@@ -209,9 +209,10 @@ struct LocalVideo: Codable, Hashable, Identifiable {
 // MARK: - 全局状态
 
 struct AppState: Codable {
-    var theme: String = "paper"          // paper / dark
-    var accentHex: String = "9a7b4f"
+    var theme: String = "glass"          // glass / light（均为磨砂玻璃风格）
+    var accentHex: String = "5b8cff"
     var monet: Bool = true
+    var tmdbKey: String = ""             // TMDB API Key（v3）或 Read Access Token；留空使用内置趋势精选
     var bookSources: [BookSource] = []
     var audioSources: [AudioSource] = []
     var videoSources: [VideoSource] = []
@@ -250,7 +251,7 @@ struct AppState: Codable {
     enum CodingKeys: String, CodingKey {
         case theme, accentHex, monet, bookSources, audioSources, videoSources, books, favorites, recentSongs, videoHistory, videoFavorites, pin, privacyBlur, fontSize, lineHeight, readerTheme, seeded
         case tabBarAutoCollapse, tabBarShowLabels, tabBarGlass, hideMiniPlayer, rememberLastTab, lastTab, hapticsEnabled
-        case homeShowOrbitCards, videoAutoNext, videoSpeed, videoAspectFill, videoResume, videoSeekSeconds, videoKeepAwake, localVideos
+        case homeShowOrbitCards, videoAutoNext, videoSpeed, videoAspectFill, videoResume, videoSeekSeconds, videoKeepAwake, localVideos, tmdbKey
     }
 }
 
@@ -258,9 +259,13 @@ struct AppState: Codable {
 extension AppState {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        theme = try c.decodeIfPresent(String.self, forKey: .theme) ?? "paper"
-        accentHex = try c.decodeIfPresent(String.self, forKey: .accentHex) ?? "9a7b4f"
+        // 旧版 paper / dark 统一升级为新的深色磨砂玻璃主题；旧默认赭石强调色升级为冰川蓝
+        let oldTheme = try c.decodeIfPresent(String.self, forKey: .theme) ?? "glass"
+        theme = (oldTheme == "light") ? "light" : "glass"
+        let oldAccent = try c.decodeIfPresent(String.self, forKey: .accentHex) ?? "5b8cff"
+        accentHex = (oldAccent == "9a7b4f") ? "5b8cff" : oldAccent
         monet = try c.decodeIfPresent(Bool.self, forKey: .monet) ?? true
+        tmdbKey = try c.decodeIfPresent(String.self, forKey: .tmdbKey) ?? ""
         bookSources = try c.decodeIfPresent([BookSource].self, forKey: .bookSources) ?? []
         audioSources = try c.decodeIfPresent([AudioSource].self, forKey: .audioSources) ?? []
         videoSources = try c.decodeIfPresent([VideoSource].self, forKey: .videoSources) ?? []
@@ -326,6 +331,7 @@ extension AppState {
         try c.encode(videoSeekSeconds, forKey: .videoSeekSeconds)
         try c.encode(videoKeepAwake, forKey: .videoKeepAwake)
         try c.encode(localVideos, forKey: .localVideos)
+        try c.encode(tmdbKey, forKey: .tmdbKey)
     }
 }
 

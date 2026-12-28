@@ -7,11 +7,13 @@ struct BookRef: Identifiable {
 // MARK: - 根视图（底部导航 + 迷你播放条 + 全局提示）
 
 enum OrbisTabs {
+    /// 参考 iOS 26 系统 Tab Bar / WeBox 底栏：标签数 ≤ 5，图标使用 SF Symbols，设置作为独立一级入口
     static let items: [(title: String, icon: String)] = [
-        ("主页", "sparkles"),
-        ("书库", "books.vertical"),
+        ("主页", "house.fill"),
+        ("书库", "books.vertical.fill"),
         ("音库", "music.note"),
-        ("影库", "play.rectangle")
+        ("影库", "play.rectangle.fill"),
+        ("设置", "gearshape.fill")
     ]
 }
 
@@ -20,6 +22,7 @@ struct HomeView: View {
     @EnvironmentObject var player: AudioPlayer
     @State private var tab: Int = 0
     @State private var showNow = false
+    @State private var showGlobalSearch = false
     @State private var tabBarCollapsed = false
     @State private var didRestoreTab = false
 
@@ -36,6 +39,7 @@ struct HomeView: View {
                 case 1: BookShelfView()
                 case 2: AudioLibraryView()
                 case 3: VideoLibraryView()
+                case 4: SettingsView()
                 default: HomeDashboardView(tab: $tab)
                 }
             }
@@ -66,7 +70,8 @@ struct HomeView: View {
                     OrbisTabBar(
                         tab: $tab,
                         showLabels: store.state.tabBarShowLabels,
-                        useGlass: store.state.tabBarGlass
+                        useGlass: store.state.tabBarGlass,
+                        onSearch: { showGlobalSearch = true }
                     )
                 }
             }
@@ -113,6 +118,12 @@ struct HomeView: View {
                 .environmentObject(player)
                 .environment(\.orbis, pal)
         }
+        .fullScreenCover(isPresented: $showGlobalSearch) {
+            UnifiedSearchView()
+                .environmentObject(store)
+                .environmentObject(player)
+                .environment(\.orbis, pal)
+        }
     }
 
     private var currentTabIndex: Int {
@@ -127,11 +138,11 @@ struct HomeView: View {
         OrbisTabs.items[currentTabIndex].icon
     }
 
-    /// 底部栏占位高度（悬浮玻璃 Tab 栏约 56pt，迷你播放条约 64pt，另留一点余量）
+    /// 底部栏占位高度（iOS 26 悬浮玻璃 Tab 栏约 62pt + 迷你播放条约 64pt，另留安全余量）
     private var bottomBarHeight: CGFloat {
-        if tabBarCollapsed { return 58 }
-        let mini: CGFloat = (player.current != nil && !store.state.hideMiniPlayer) ? 66 : 0
-        return 62 + mini
+        if tabBarCollapsed { return 64 }
+        let mini: CGFloat = (player.current != nil && !store.state.hideMiniPlayer) ? 68 : 0
+        return 74 + mini
     }
 
     private func handleContentDrag(_ translation: CGSize) {
@@ -170,76 +181,107 @@ struct ToastView: View {
     }
 }
 
+/// 底部悬浮标签栏（参考 iOS 26 原生 Tab Bar / WeBox 设计）：
+/// 左侧是胶囊形玻璃标签组（图标在上、文字在下），选中项为冰川蓝液态玻璃胶囊；
+/// 右侧是独立的玻璃搜索圆钮。整体悬浮于内容之上，遵循底部安全区，高度 ≥ 44pt 触控区。
 struct OrbisTabBar: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.orbis) private var pal
     @Binding var tab: Int
     var showLabels: Bool = true
     var useGlass: Bool = true
+    var onSearch: () -> Void = {}
     @Namespace private var glassNS
 
     private var items: [(title: String, icon: String)] { OrbisTabs.items }
 
     var body: some View {
-        Group {
+        HStack(alignment: .center, spacing: 10) {
             if useGlass {
-                barContent
-                    .liquidGlassCapsule(
-                        fillOpacity: 0.50,
-                        depth: 0.8
-                    )
+                pillContent
+                    .frame(maxWidth: .infinity)
+                    .liquidGlassCapsule(tint: pal.isDark ? Color.black.opacity(0.18) : nil, fillOpacity: 0.44, depth: 0.8)
             } else {
-                barContent
+                pillContent
+                    .frame(maxWidth: .infinity)
                     .background {
                         Capsule(style: .continuous)
-                            .fill(pal.card.opacity(pal.isDark ? 0.95 : 0.97))
+                            .fill(pal.card.opacity(pal.isDark ? 0.94 : 0.96))
                             .overlay(
                                 Capsule(style: .continuous)
                                     .strokeBorder(pal.line, lineWidth: 0.8)
                             )
-                            .shadow(color: Color.black.opacity(pal.isDark ? 0.26 : 0.07), radius: 8, y: 3)
                     }
             }
+
+            Button(action: {
+                if store.state.hapticsEnabled { Haptics.tap() }
+                onSearch()
+            }) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundColor(pal.ink)
+                    .frame(width: 56, height: 56)
+                    .liquidGlassCircle(
+                        tint: useGlass && pal.isDark ? Color.black.opacity(0.18) : nil,
+                        fillOpacity: 0.46,
+                        depth: 0.8,
+                        interactive: true
+                    )
+                    .frame(width: 56, height: 56)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("全局搜索")
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 4)
     }
 
-    private var barContent: some View {
-        HStack(spacing: 2) {
+    private var pillContent: some View {
+        HStack(spacing: 0) {
             ForEach(0..<items.count, id: \.self) { i in
                 let selected = tab == i
                 Button(action: { select(i) }) {
-                    HStack(spacing: 4) {
-                        Image(systemName: items[i].icon)
-                            .font(.system(size: 15, weight: selected ? .semibold : .medium))
-                        if showLabels {
-                            Text(items[i].title)
-                                .font(.system(size: 11, weight: selected ? .semibold : .medium))
-                                .lineLimit(1)
-                        }
-                    }
-                    .foregroundColor(selected ? pal.accent : pal.sub)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background {
+                    ZStack {
                         if selected {
-                            // 选中态：克制的主题色微填充（不再叠加高光描边和投影，避免“塑料片”感）
-                            Capsule(style: .continuous)
-                                .fill(pal.accent.opacity(pal.isDark ? 0.24 : 0.13))
-                                .overlay(
-                                    Capsule(style: .continuous)
-                                        .strokeBorder(Color.white.opacity(pal.isDark ? 0.16 : 0.32), lineWidth: 0.5)
-                                )
-                                .matchedGeometryEffect(id: "orbis.tab.glassPill", in: glassNS)
+                            selectedPill
                         }
+                        VStack(spacing: 3) {
+                            Image(systemName: items[i].icon)
+                                .font(.system(size: 18, weight: .semibold))
+                                .frame(height: 22)
+                            if showLabels {
+                                Text(items[i].title)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                            }
+                        }
+                        .foregroundColor(selected ? .white : pal.ink.opacity(0.86))
                     }
-                    .contentShape(Capsule())
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(items[i].title)
+                .accessibilityAddTraits(selected ? [.isSelected] : [])
             }
         }
         .padding(4)
+    }
+
+    /// 选中态：iOS 26 原生着色液态玻璃胶囊（参考视频里的冰川蓝玻璃），低版本用克制的蓝色半透明胶囊
+    private var selectedPill: some View {
+        Color.clear
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .liquidGlassCapsule(
+                tint: OrbisTheme.glassBlue.opacity(0.88),
+                fillOpacity: 0.90,
+                depth: 0.8,
+                interactive: true
+            )
+            .matchedGeometryEffect(id: "orbis.tab.glassPill", in: glassNS)
     }
 
     private func select(_ i: Int) {
@@ -267,18 +309,20 @@ struct CollapsedTabBar: View {
                     .font(.system(size: 12, weight: .semibold))
                 Image(systemName: "chevron.up")
                     .font(.system(size: 9, weight: .bold))
-                    .opacity(0.55)
+                    .opacity(0.6)
             }
-            .foregroundColor(pal.accent)
-            .padding(.horizontal, 16)
-            .frame(height: 44)
+            .foregroundColor(.white)
+            .padding(.horizontal, 18)
+            .frame(height: 46)
             .liquidGlassCapsule(
-                fillOpacity: 0.52,
+                tint: OrbisTheme.glassBlue.opacity(0.82),
+                fillOpacity: 0.86,
                 depth: 0.8,
                 interactive: true
             )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("展开标签栏，当前 \(title)")
         .padding(.bottom, 6)
     }
 }
@@ -347,7 +391,6 @@ struct HomeDashboardView: View {
 
     @State private var page = 0
     @State private var showSearch = false
-    @State private var showSettings = false
     @State private var showBookSources = false
     @State private var showAudioSources = false
     @State private var showVideoSources = false
@@ -375,12 +418,6 @@ struct HomeDashboardView: View {
         .background(OrbisBackdrop(pal: pal).ignoresSafeArea())
         .fullScreenCover(isPresented: $showSearch) {
             UnifiedSearchView()
-                .environmentObject(store)
-                .environmentObject(player)
-                .environment(\.orbis, pal)
-        }
-        .sheet(isPresented: $showSettings) {
-            SettingsView()
                 .environmentObject(store)
                 .environmentObject(player)
                 .environment(\.orbis, pal)
@@ -422,25 +459,13 @@ struct HomeDashboardView: View {
                     .tracking(3)
                     .foregroundColor(pal.accent)
                 Text("私人藏馆")
-                    .font(.system(size: 30, weight: .semibold, design: .serif))
+                    .font(.system(size: 32, weight: .bold, design: .rounded))
                     .foregroundColor(pal.ink)
                 Text("书 · 影 · 音，一馆尽藏")
                     .font(.system(size: 12))
                     .foregroundColor(pal.sub)
             }
             Spacer()
-            Button(action: { showSettings = true }) {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundColor(pal.ink)
-                    .frame(width: 40, height: 40)
-                    .liquidGlassCircle(
-                        fillOpacity: 0.58,
-                        depth: 0.6,
-                        interactive: true
-                    )
-            }
-            .buttonStyle(.plain)
         }
     }
 

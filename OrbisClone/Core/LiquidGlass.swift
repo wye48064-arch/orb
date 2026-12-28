@@ -57,61 +57,34 @@ struct LegacyLiquidGlassSurface<S: InsettableShape>: ViewModifier {
     var depth: CGFloat = 1.0
 
     func body(content: Content) -> some View {
+        // iOS 16–25 降级：超薄材质 + 低饱和暗色/浅色染色 + 单层细边缘，不画高光椭圆、不加重投影。
+        // iOS 26 原生路径不走这里（系统 Liquid Glass 自带折射、镜面与自然投影）。
         let base = tint ?? pal.card
         let isTinted = tint != nil
-        let topAlpha = isTinted ? min(0.95, fillOpacity + 0.12) : (pal.isDark ? 0.34 : 0.30)
-        let bottomAlpha = isTinted ? min(0.95, fillOpacity * 0.9) : (pal.isDark ? 0.22 : 0.18)
-        let shadowDepth = min(depth, 1.1)
+        let fillAlpha: Double = isTinted
+            ? min(0.92, fillOpacity)
+            : (pal.isDark ? 0.46 : 0.42)
+        let shadowDepth = min(depth, 1.0)
         content
             .background {
                 ZStack {
                     shape.fill(.ultraThinMaterial)
-                    shape.fill(
-                        LinearGradient(
-                            colors: [
-                                base.opacity(topAlpha),
-                                base.opacity(bottomAlpha)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    // 顶部极淡的弧面反光（只保留一条，不再画大椭圆）
-                    shape.fill(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(pal.isDark ? 0.12 : 0.26),
-                                Color.white.opacity(0.02),
-                                Color.clear
-                            ],
-                            startPoint: .top,
-                            endPoint: .center
-                        )
-                    )
+                    shape.fill(base.opacity(fillAlpha))
                 }
             }
             .clipShape(shape)
             .overlay {
                 shape.strokeBorder(
-                    LinearGradient(
-                        stops: [
-                            .init(color: Color.white.opacity(pal.isDark ? 0.32 : 0.58), location: 0.0),
-                            .init(color: Color.white.opacity(pal.isDark ? 0.06 : 0.10), location: 0.30),
-                            .init(color: Color.white.opacity(0.02), location: 0.70),
-                            .init(color: Color.white.opacity(pal.isDark ? 0.12 : 0.20), location: 1.0)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.8
+                    Color.white.opacity(pal.isDark ? 0.14 : 0.5),
+                    lineWidth: 0.7
                 )
                 .allowsHitTesting(false)
             }
             .shadow(
-                color: Color.black.opacity((pal.isDark ? 0.26 : 0.07) * Double(shadowDepth)),
-                radius: 10 * shadowDepth,
+                color: Color.black.opacity((pal.isDark ? 0.24 : 0.08) * Double(shadowDepth)),
+                radius: 14 * shadowDepth,
                 x: 0,
-                y: 4 * shadowDepth
+                y: 6 * shadowDepth
             )
     }
 }
@@ -183,8 +156,9 @@ extension View {
     }
 }
 
-// MARK: - 环境光背景
-// 页面底色 + 柔和的主题色/金色光斑：原生玻璃会实时折射、模糊这些色彩层次。
+// MARK: - 环境光背景（磨砂玻璃底）
+// 参考 WeBox 的炭黑磨砂质感：极深冷调底色 + 大面积低饱和柔光，
+// 不再用明显的彩色圆斑；卡片、搜索框、底栏等使用原生 Liquid Glass 覆盖其上。
 
 struct OrbisBackdrop: View {
     let pal: OrbisPalette
@@ -192,23 +166,40 @@ struct OrbisBackdrop: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                pal.bg
+                LinearGradient(
+                    colors: pal.isDark
+                        ? [Color(hex: "07090e"), Color(hex: "0d1119"), Color(hex: "080a10")]
+                        : [Color(hex: "eef2f8"), Color(hex: "e4eaf4"), Color(hex: "f3f5fa")],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
                 Circle()
-                    .fill(pal.accent.opacity(pal.isDark ? 0.22 : 0.10))
-                    .frame(width: geo.size.width * 0.95, height: geo.size.width * 0.95)
-                    .blur(radius: 90)
-                    .position(x: geo.size.width * 0.10, y: geo.size.height * 0.14)
+                    .fill(pal.accent.opacity(pal.isDark ? 0.26 : 0.16))
+                    .frame(width: geo.size.width * 1.15, height: geo.size.width * 1.15)
+                    .blur(radius: 150)
+                    .position(x: geo.size.width * 0.05, y: geo.size.height * 0.06)
                 Circle()
-                    .fill(pal.gold.opacity(pal.isDark ? 0.15 : 0.14))
-                    .frame(width: geo.size.width * 0.85, height: geo.size.width * 0.85)
-                    .blur(radius: 100)
-                    .position(x: geo.size.width * 0.92, y: geo.size.height * 0.52)
+                    .fill(Color(hex: "7a5cff").opacity(pal.isDark ? 0.16 : 0.10))
+                    .frame(width: geo.size.width * 1.05, height: geo.size.width * 1.05)
+                    .blur(radius: 160)
+                    .position(x: geo.size.width * 0.98, y: geo.size.height * 0.62)
                 Circle()
-                    .fill(pal.accent.opacity(pal.isDark ? 0.12 : 0.07))
-                    .frame(width: geo.size.width * 0.9, height: geo.size.width * 0.9)
-                    .blur(radius: 110)
-                    .position(x: geo.size.width * 0.3, y: geo.size.height * 0.95)
+                    .fill(Color(hex: "20b8ff").opacity(pal.isDark ? 0.12 : 0.08))
+                    .frame(width: geo.size.width * 1.0, height: geo.size.width * 1.0)
+                    .blur(radius: 170)
+                    .position(x: geo.size.width * 0.35, y: geo.size.height * 0.98)
+                // 顶部极淡的玻璃反光，让整页像一整块覆在光晕上的磨砂玻璃
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(pal.isDark ? 0.045 : 0.35),
+                        Color.clear,
+                        Color.black.opacity(pal.isDark ? 0.18 : 0.03)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             }
         }
+        .ignoresSafeArea()
     }
 }

@@ -16,7 +16,7 @@ struct OrbisCloneApp: App {
             RootView()
                 .environmentObject(store)
                 .environmentObject(player)
-                .preferredColorScheme(store.state.theme == "dark" ? .dark : .light)
+                .preferredColorScheme(store.state.theme == "light" ? .light : .dark)
         }
     }
 }

@@ -41,41 +41,44 @@ struct OrbisPalette {
 }
 
 enum OrbisTheme {
+    /// 底栏选中态 / 液态玻璃强调色（参考 WeBox 的冰川蓝玻璃）
+    static let glassBlue = Color(hex: "3b82f6")
     /// 莫奈取色预设（名称, 十六进制）
     static let monetPresets: [(name: String, hex: String)] = [
-        ("赭石", "9a7b4f"),
-        ("苔绿", "5c7a5e"),
-        ("靛青", "3f5f8a"),
-        ("绛紫", "7a4a6b"),
-        ("朱砂", "a8503c"),
-        ("松石", "3f7a7a")
+        ("冰川", "5b8cff"),
+        ("靛紫", "8b6cf6"),
+        ("松石", "3fb8c9"),
+        ("珊瑚", "ff7a6b"),
+        ("琥珀", "f5a623"),
+        ("薄荷", "4fbf8f")
     ]
 
     static func palette(theme: String, accentHex: String, monet: Bool) -> OrbisPalette {
-        let accent = monet ? Color(hex: accentHex) : Color(hex: "9a7b4f")
-        if theme == "dark" {
+        let accent = monet ? Color(hex: accentHex) : Color(hex: "5b8cff")
+        if theme == "light" {
             return OrbisPalette(
-                bg: Color(hex: "100f0e"),
-                card: Color(hex: "1b1917"),
-                ink: Color(hex: "f0e9dd"),
-                sub: Color(hex: "a39a8c"),
-                line: Color(hex: "2b2824"),
+                bg: Color(hex: "e9edf4"),
+                card: Color(hex: "ffffff"),
+                ink: Color(hex: "12151b"),
+                sub: Color(hex: "687180"),
+                line: Color(hex: "d6dce8"),
                 accent: accent,
-                accentSoft: accent.opacity(0.20),
-                gold: Color(hex: "c9a86a"),
-                isDark: true
+                accentSoft: accent.opacity(0.14),
+                gold: Color(hex: "c48f3a"),
+                isDark: false
             )
         }
+        // 深色磨砂玻璃：接近 WeBox 的炭黑底 + 白色文字 + 冰蓝强调
         return OrbisPalette(
-            bg: Color(hex: "f6f2ea"),
-            card: Color(hex: "fffdf8"),
-            ink: Color(hex: "2e2a24"),
-            sub: Color(hex: "8c8375"),
-            line: Color(hex: "e7e0d3"),
+            bg: Color(hex: "090b10"),
+            card: Color(hex: "1c2029"),
+            ink: Color(hex: "f5f7fb"),
+            sub: Color(hex: "9aa4b5"),
+            line: Color(hex: "2c323e"),
             accent: accent,
-            accentSoft: accent.opacity(0.13),
-            gold: Color(hex: "a9895b"),
-            isDark: false
+            accentSoft: accent.opacity(0.18),
+            gold: Color(hex: "f4c56a"),
+            isDark: true
         )
     }
 }
@@ -182,7 +185,7 @@ enum Haptics {
 }
 
 struct PaletteKey: EnvironmentKey {
-    static let defaultValue: OrbisPalette = OrbisTheme.palette(theme: "paper", accentHex: "9a7b4f", monet: true)
+    static let defaultValue: OrbisPalette = OrbisTheme.palette(theme: "glass", accentHex: "5b8cff", monet: true)
 }
 
 extension EnvironmentValues {

@@ -13,7 +13,7 @@ struct AudioSourceView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                pal.bg.ignoresSafeArea()
+                OrbisBackdrop(pal: pal).ignoresSafeArea()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         intro
@@ -163,7 +163,7 @@ struct AudioSourceView: View {
     private var pasteSheet: some View {
         NavigationStack {
             ZStack {
-                pal.bg.ignoresSafeArea()
+                OrbisBackdrop(pal: pal).ignoresSafeArea()
                 VStack(alignment: .leading, spacing: 10) {
                     Text("自定义音源 JSON（单个对象或数组）。字段说明：searchUrl 支持 {{key}} / {{page}}；listPath 为歌曲数组的 JSONPath；playUrl / lyricUrl 支持 {{id}} / {{trackId}} / {{name}} 模板。")
                         .font(.system(size: 11))

@@ -26,7 +26,7 @@ struct OnlineSearchView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                pal.bg.ignoresSafeArea()
+                OrbisBackdrop(pal: pal).ignoresSafeArea()
                 VStack(spacing: 0) {
                     searchHeader
                     scopeBar

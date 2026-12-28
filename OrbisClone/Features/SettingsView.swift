@@ -4,7 +4,6 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.orbis) private var pal
-    @Environment(\.dismiss) private var dismiss
 
     @State private var showPinSheet = false
     @State private var showRestoreImporter = false
@@ -24,20 +23,20 @@ struct SettingsView: View {
             ZStack {
                 OrbisBackdrop(pal: pal).ignoresSafeArea()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 18) {
                         header
-                        proCard
                         appearanceSection
                         navigationSection
                         playbackSection
                         mediaSection
+                        tmdbSection
                         readingSection
                         securitySection
                         dataSection
                         aboutSection
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 6)
+                    .padding(.top, 8)
                     .padding(.bottom, 36)
                 }
                 .scrollDismissesKeyboard(.interactively)
@@ -84,93 +83,35 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: 顶部标题（SenPlayer 风格大标题）
+    // MARK: 顶部标题（参考 WeBox 的大标题 + 分组磨砂卡片，无 Pro 卡片）
 
     private var header: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("设置")
-                    .font(.system(size: 32, weight: .bold, design: .serif))
-                    .foregroundColor(pal.ink)
-                Text("外观、底栏、播放与媒体库")
-                    .font(.system(size: 11))
-                    .foregroundColor(pal.sub)
-            }
-            Spacer()
-            Button(action: { dismiss() }) {
-                Text("完成")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(pal.accent)
-                    .padding(.horizontal, 14)
-                    .frame(height: 34)
-                    .liquidGlassCapsule(
-                        fillOpacity: 0.56,
-                        depth: 0.6,
-                        interactive: true
-                    )
-            }
-            .buttonStyle(.plain)
+        VStack(alignment: .leading, spacing: 3) {
+            Text("设置")
+                .font(.system(size: 34, weight: .bold, design: .rounded))
+                .foregroundColor(pal.ink)
+            Text("外观、底栏、播放与数据")
+                .font(.system(size: 12))
+                .foregroundColor(pal.sub)
         }
-    }
-
-    // MARK: Pro 卡片（对应截图中的「已解锁」卡片）
-
-    private var proCard: some View {
-        HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("ORBIS PRO")
-                    .font(.system(size: 10, weight: .semibold))
-                    .tracking(2)
-                    .foregroundColor(.white.opacity(0.75))
-                Text("全部功能已解锁")
-                    .font(.system(size: 20, weight: .semibold, design: .serif))
-                    .foregroundColor(.white)
-                Text("书库 · 音库 · 影库 · 本地视频 · 内置 88 条书源")
-                    .font(.system(size: 11))
-                    .foregroundColor(.white.opacity(0.86))
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 4)
-            Image(systemName: "checkmark.seal.fill")
-                .font(.system(size: 30))
-                .foregroundColor(.white.opacity(0.92))
-        }
-        .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            LinearGradient(
-                colors: [pal.accent.opacity(0.94), pal.gold.opacity(0.82)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.8)
-        )
-        .shadow(color: Color.black.opacity(0.10), radius: 10, y: 4)
     }
 
     // MARK: 分组容器
 
     private func groupCard<Content: View>(_ title: String, icon: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(pal.accent)
-                Text(title)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(pal.sub)
-            }
-            .padding(.leading, 4)
-            VStack(alignment: .leading, spacing: 12) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(pal.sub)
+                .padding(.leading, 8)
+            VStack(alignment: .leading, spacing: 14) {
                 content()
             }
-            .padding(14)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 15)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .cardStyle(corner: 16)
+            .cardStyle(corner: 24)
         }
     }
 
@@ -214,8 +155,8 @@ struct SettingsView: View {
                     .foregroundColor(pal.ink)
                 Spacer()
                 HStack(spacing: 6) {
-                    chip("纸墨", selected: store.state.theme == "paper") { store.state.theme = "paper" }
-                    chip("深夜", selected: store.state.theme == "dark") { store.state.theme = "dark" }
+                    chip("深色磨砂", selected: store.state.theme != "light") { store.state.theme = "glass" }
+                    chip("浅色磨砂", selected: store.state.theme == "light") { store.state.theme = "light" }
                 }
             }
             Divider().background(pal.line)
@@ -427,6 +368,57 @@ struct SettingsView: View {
                     }
                 }
             }
+        }
+    }
+
+    // MARK: 影视数据源 · TMDB
+
+    private var tmdbSection: some View {
+        groupCard("影视数据源 · TMDB", icon: "sparkles.tv") {
+            Text("影库首页默认使用 TMDB 作为发现数据源。留空时使用随包附带的本周趋势精选；填入你自己的 TMDB API Key（v3）或 API Read Access Token 后，会实时拉取本周趋势并支持 TMDB 搜索。")
+                .font(.system(size: 11))
+                .foregroundColor(pal.sub)
+                .lineSpacing(3)
+            TextField("TMDB API Key / Read Access Token", text: Binding(
+                get: { store.state.tmdbKey },
+                set: { store.state.tmdbKey = $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            ))
+            .font(.system(size: 13))
+            .foregroundColor(pal.ink)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .textContentType(.password)
+            .padding(.horizontal, 12)
+            .frame(height: 44)
+            .background(Color.white.opacity(pal.isDark ? 0.06 : 0.5))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(pal.line, lineWidth: 0.6)
+            )
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.shield")
+                    .font(.system(size: 13))
+                    .foregroundColor(pal.accent)
+                Text(store.state.tmdbKey.isEmpty ? "当前：内置 TMDB 本周趋势精选（离线可用）" : "当前：实时 TMDB API")
+                    .font(.system(size: 11))
+                    .foregroundColor(pal.sub)
+                Spacer(minLength: 0)
+            }
+            Link(destination: URL(string: "https://www.themoviedb.org/settings/api")!) {
+                HStack(spacing: 6) {
+                    Image(systemName: "link")
+                    Text("申请免费 TMDB API Key")
+                    Spacer()
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(pal.accent)
+            }
+            Text("This product uses the TMDB API but is not endorsed or certified by TMDB.")
+                .font(.system(size: 10))
+                .foregroundColor(pal.sub.opacity(0.8))
         }
     }
 
@@ -643,15 +635,15 @@ struct SettingsView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(pal.ink)
                 Spacer()
-                Text("v1.2.0")
+                Text("v1.3.0")
                     .font(.system(size: 12))
                     .foregroundColor(pal.sub)
             }
-            Text("私人书影音档案馆：书库（本地 TXT / EPUB + Legado 书源）、音库（多音源搜索与歌词黑胶播放）、影库（影视首页轮播 / 继续观看 / 资源库 / 记录 / 苹果 CMS 片源 + 线路选集 + 续播 + 本地与网络播放）。")
+            Text("私人书影音档案馆：书库（本地 TXT / EPUB + Legado 书源）、音库（多音源搜索与歌词黑胶播放）、影库（TMDB 沉浸式首页 / 继续观看 / 资源库 / 记录 / 苹果 CMS 片源 + 线路选集 + 续播 + 本地与网络播放）。")
                 .font(.system(size: 11))
                 .foregroundColor(pal.sub)
                 .lineSpacing(2)
-            Text("界面与交互参考：SenPlayer（影视首页、资源库、记录、设置分组）与 kingslay/KSPlayer（倍速、自动连播、续播、画面比例、双击快进等播放能力）。书源规则兼容 Legado。")
+            Text("界面与交互参考：iOS 26 Liquid Glass 人机界面指南、WeBox（沉浸式首页、磨砂玻璃与悬浮标签栏）、SenPlayer 与 kingslay/KSPlayer（倍速、自动连播、续播、画面比例、双击快进等播放能力）。书源规则兼容 Legado；影视元数据来自 TMDB，本产品使用 TMDB API 但未获 TMDB 认可或认证。")
                 .font(.system(size: 11))
                 .foregroundColor(pal.sub)
                 .lineSpacing(2)

@@ -16,7 +16,7 @@ struct VideoSourceView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                pal.bg.ignoresSafeArea()
+                OrbisBackdrop(pal: pal).ignoresSafeArea()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         intro
@@ -264,7 +264,7 @@ struct VideoSourceView: View {
     private var pasteSheet: some View {
         NavigationStack {
             ZStack {
-                pal.bg.ignoresSafeArea()
+                OrbisBackdrop(pal: pal).ignoresSafeArea()
                 VStack(alignment: .leading, spacing: 10) {
                     Text("粘贴 LibreTV / TVBox / checked_sources 或裸数组 JSON，也支持单个 {\"name\":\"...\",\"api\":\"...\"}。")
                         .font(.system(size: 11))

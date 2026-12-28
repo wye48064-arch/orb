@@ -20,7 +20,7 @@ struct BookSourceView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                pal.bg.ignoresSafeArea()
+                OrbisBackdrop(pal: pal).ignoresSafeArea()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         quickImport
@@ -250,7 +250,7 @@ struct BookSourceView: View {
                 Spacer(minLength: 0)
             }
             .padding(16)
-            .background(pal.bg.ignoresSafeArea())
+            .background(OrbisBackdrop(pal: pal).ignoresSafeArea())
             .navigationTitle("粘贴书源 JSON")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -10,6 +10,7 @@ struct BookShelfView: View {
     @State private var showSources = false
     @State private var readerRef: BookRef?
     @State private var pendingDelete: Book?
+    @State private var shelfFilter = 0   // 0 全部藏书 / 1 本地图书 / 2 在线藏书
 
     private let columns = [
         GridItem(.flexible(), spacing: 14),
@@ -33,6 +34,22 @@ struct BookShelfView: View {
         store.state.books.filter { !$0.isLocal }.count
     }
 
+    private var shelfFilterTitle: String {
+        ["全部藏书", "本地图书", "在线藏书"][min(max(shelfFilter, 0), 2)]
+    }
+
+    private var shelfFilterIcon: String {
+        ["books.vertical.fill", "doc.text.fill", "globe"][min(max(shelfFilter, 0), 2)]
+    }
+
+    private var filteredBooks: [Book] {
+        switch shelfFilter {
+        case 1: return store.state.books.filter { $0.isLocal }
+        case 2: return store.state.books.filter { !$0.isLocal }
+        default: return store.state.books
+        }
+    }
+
     var body: some View {
         ZStack {
             OrbisBackdrop(pal: pal).ignoresSafeArea()
@@ -41,6 +58,8 @@ struct BookShelfView: View {
                     header
                     if store.state.books.isEmpty {
                         emptyState
+                    } else if filteredBooks.isEmpty {
+                        filterEmptyState
                     } else {
                         grid
                     }
@@ -102,22 +121,85 @@ struct BookShelfView: View {
     // MARK: 头部
 
     private var header: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 8) {
+                // 左上角数据源 / 范围切换胶囊（参考 WeBox 首页的左上角来源胶囊）
+                Menu {
+                    Button { withAnimation { shelfFilter = 0 } } label: { Label("全部藏书", systemImage: "books.vertical") }
+                    Button { withAnimation { shelfFilter = 1 } } label: { Label("本地图书", systemImage: "doc.text") }
+                    Button { withAnimation { shelfFilter = 2 } } label: { Label("在线藏书", systemImage: "globe") }
+                    Divider()
+                    Button { showOnlineSearch = true } label: { Label("在线找书（多书源）", systemImage: "magnifyingglass") }
+                    Button { showSources = true } label: { Label("书源管理（\(store.state.bookSources.count) 个）", systemImage: "text.book.closed") }
+                    Button { showImporter = true } label: { Label("导入本地书籍", systemImage: "doc.badge.plus") }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: shelfFilterIcon)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(pal.accent)
+                        Text(shelfFilterTitle)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(pal.ink)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(pal.sub)
+                    }
+                    .padding(.horizontal, 13)
+                    .frame(height: 38)
+                    .liquidGlassCapsule(fillOpacity: 0.5, depth: 0.6, interactive: true)
+                }
+                Spacer(minLength: 4)
+                HStack(spacing: 8) {
+                    HeaderIconButton(symbol: "plus", tint: pal.accent) { showImporter = true }
+                    HeaderIconButton(symbol: "globe", tint: pal.accent) { showOnlineSearch = true }
+                    HeaderIconButton(symbol: "text.book.closed", tint: pal.accent) { showSources = true }
+                }
+            }
+            VStack(alignment: .leading, spacing: 3) {
                 Text("书库")
-                    .font(.system(size: 30, weight: .semibold, design: .serif))
+                    .font(.system(size: 34, weight: .bold, design: .rounded))
                     .foregroundColor(pal.ink)
                 Text("\(store.state.books.count) 本藏书 · 本地 \(localCount) · 在线 \(onlineCount)")
                     .font(.system(size: 12))
                     .foregroundColor(pal.sub)
             }
-            Spacer()
-            HStack(spacing: 8) {
-                HeaderIconButton(symbol: "plus", tint: pal.accent) { showImporter = true }
-                HeaderIconButton(symbol: "globe", tint: pal.accent) { showOnlineSearch = true }
-                HeaderIconButton(symbol: "text.book.closed", tint: pal.accent) { showSources = true }
+        }
+    }
+
+    private var filterEmptyState: some View {
+        VStack(spacing: 12) {
+            EmptyHint(
+                icon: shelfFilterIcon,
+                title: shelfFilter == 1 ? "还没有本地图书" : "还没有在线藏书",
+                detail: shelfFilter == 1 ? "从系统「文件」导入 TXT / EPUB，就能在这里离线阅读" : "用左上角的书源去在线找书，加入书架后会出现在这里"
+            )
+            HStack(spacing: 10) {
+                Button { withAnimation { shelfFilter = 0 } } label: {
+                    Text("查看全部藏书")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 18)
+                        .frame(height: 42)
+                        .background(pal.accent)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                Button {
+                    if shelfFilter == 1 { showImporter = true } else { showOnlineSearch = true }
+                } label: {
+                    Text(shelfFilter == 1 ? "导入本地书" : "在线找书")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(pal.accent)
+                        .padding(.horizontal, 18)
+                        .frame(height: 42)
+                        .liquidGlassCapsule(fillOpacity: 0.5, depth: 0.6, interactive: true)
+                }
+                .buttonStyle(.plain)
             }
         }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 32)
     }
 
     // MARK: 空状态
@@ -138,7 +220,7 @@ struct BookShelfView: View {
 
     private var grid: some View {
         LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
-            ForEach(store.state.books) { b in
+            ForEach(filteredBooks) { b in
                 Button(action: { readerRef = BookRef(id: b.id) }) {
                     VStack(alignment: .leading, spacing: 6) {
                         ZStack(alignment: .bottomLeading) {
