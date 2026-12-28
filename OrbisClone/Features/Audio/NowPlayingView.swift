@@ -105,8 +105,9 @@ struct NowPlayingView: View {
             .padding(.bottom, geo.safeAreaInsets.bottom)
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
-        // 背景单独放在 background 层并忽略安全区：不会把内容布局撑出屏幕
+        // 背景单独放在 background 层并铺满全屏；内容按 safeAreaInsets 手动内缩，绝不溢出安全区
         .background(ambientBackground)
+        .ignoresSafeArea()
         .offset(y: dragOffset)
         .preferredColorScheme(.dark)
         .onPreferenceChange(LowerChromeHeightKey.self) { height in
