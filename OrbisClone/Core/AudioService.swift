@@ -227,7 +227,39 @@ enum AudioService {
         return ""
     }
 
-    static func parseLRC(_ text: String) -> [LyricLine] {
+    /// 网易云翻译歌词（tlyric），其他音源没有译文
+    static func lyricTranslation(song: Song, source: AudioSource) async -> String {
+        if source.kind == "netease" {
+            let url = "https://music.163.com/api/song/lyric?id=\(song.trackId)&lv=-1&tv=-1"
+            if let res = try? await Net.get(url, headers: ["Referer": "https://music.163.com/"], timeout: 15),
+               let raw = try? JSONSerialization.jsonObject(with: res.data, options: []),
+               let root = raw as? [String: Any],
+               let tl = root["tlyric"] as? [String: Any] {
+                return Legado.str(tl["lyric"])
+            }
+        }
+        return ""
+    }
+
+    static func parseLRC(_ text: String, translations: String = "") -> [LyricLine] {
+        var lines = parseRawLines(text)
+        if !translations.isEmpty && !lines.isEmpty {
+            let tr = parseRawLines(translations)
+            var map: [Int: String] = [:]
+            for item in tr { map[timeKey(item.time)] = item.text }
+            for i in lines.indices {
+                if let s = map[timeKey(lines[i].time)] { lines[i].translation = s }
+            }
+        }
+        lines.sort { $0.time < $1.time }
+        return lines
+    }
+
+    private static func timeKey(_ t: Double) -> Int {
+        return Int((t * 100).rounded())
+    }
+
+    private static func parseRawLines(_ text: String) -> [LyricLine] {
         var lines: [LyricLine] = []
         for rawLine in text.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -244,7 +276,6 @@ enum AudioService {
             if textOut.isEmpty || times.isEmpty || isCreditLine(textOut) { continue }
             for t in times { lines.append(LyricLine(time: t, text: textOut)) }
         }
-        lines.sort { $0.time < $1.time }
         return lines
     }
 
@@ -280,6 +311,8 @@ final class AudioPlayer: ObservableObject {
     @Published var loading = false
     @Published var errorText: String?
     @Published var lyrics: [LyricLine] = []
+    /// 当前解析到的播放地址（用于播放页音质徽章判断）
+    @Published var streamURL: String = ""
     @Published var queue: [Song] = []
     @Published var queueIndex: Int = 0
     /// 0 顺序 / 1 单曲 / 2 随机
@@ -337,6 +370,7 @@ final class AudioPlayer: ObservableObject {
         current = song
         duration = max(song.duration, 0)
         progress = 0
+        streamURL = ""
         pendingSeekTarget = nil
         player?.pause()
         do {
@@ -346,14 +380,16 @@ final class AudioPlayer: ObservableObject {
             let urlString = try await AudioService.playURL(song: song, source: src)
             guard token == loadToken else { return }
             guard let url = URL(string: urlString) else { throw NetError.message("播放地址无效") }
+            streamURL = urlString
             setupPlayer(url: url, song: song)
             loading = false
             player?.play()
             isPlaying = true
             let lrc = await AudioService.lyric(song: song, source: src)
+            let tlrc = await AudioService.lyricTranslation(song: song, source: src)
             guard token == loadToken, self.current?.id == song.id else { return }
             if !lrc.isEmpty {
-                self.lyrics = AudioService.parseLRC(lrc)
+                self.lyrics = AudioService.parseLRC(lrc, translations: tlrc)
             }
             store.addRecentSong(song)
         } catch {
@@ -378,13 +414,15 @@ final class AudioPlayer: ObservableObject {
         player = p
         duration = song.duration > 0 ? song.duration : 0
         progress = 0
-        timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.2, preferredTimescale: 600), queue: .main) { [weak self, weak p] t in
+        timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self, weak p] t in
             guard let self = self, let p = p, self.player === p else { return }
             let sec = CMTimeGetSeconds(t)
             if sec.isFinite && sec >= 0 { self.progress = sec }
             if let it = p.currentItem {
                 let d = CMTimeGetSeconds(it.duration)
-                if d.isFinite && d > 0 { self.duration = d }
+                if d.isFinite && d > 0 && abs(d - self.duration) > 0.2 {
+                    self.duration = d
+                }
             }
         }
         var info: [String: Any] = [:]
@@ -431,6 +469,16 @@ final class AudioPlayer: ObservableObject {
 
     func toggleMode() {
         playMode = (playMode + 1) % 3
+    }
+
+    /// 随机播放开关（顺序 ↔ 随机）
+    func toggleShuffle() {
+        playMode = playMode == 2 ? 0 : 2
+    }
+
+    /// 单曲循环开关（顺序 ↔ 单曲）
+    func toggleRepeatOne() {
+        playMode = playMode == 1 ? 0 : 1
     }
 
     /// 从播放列表点选某一首（带边界保护）

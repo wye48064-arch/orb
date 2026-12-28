@@ -145,6 +145,8 @@ struct LyricLine: Identifiable, Hashable {
     let id = UUID()
     let time: Double
     let text: String
+    /// 译文（没有译文时为空，播放页不显示第二行）
+    var translation: String = ""
 }
 
 // MARK: - 影视源（苹果 CMS VOD）

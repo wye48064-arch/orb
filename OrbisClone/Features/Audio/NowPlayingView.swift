@@ -1,5 +1,10 @@
 import SwiftUI
 import UIKit
+import AVFoundation
+import AVKit
+import MediaPlayer
+
+// MARK: - 正在播放（Apple Music 风格：封面模式 / 歌词模式）
 
 struct NowPlayingView: View {
     @EnvironmentObject var store: AppStore
@@ -7,59 +12,133 @@ struct NowPlayingView: View {
     @Environment(\.orbis) private var pal
     @Environment(\.dismiss) private var dismiss
 
-    @State private var showQueue = false
+    @Namespace private var coverSpace
+
     @State private var artwork: UIImage?
-    @State private var displayTime: Double = 0
-    @State private var scrubTime: Double = 0
+    @State private var lyricMode = false
+    @State private var showQueue = false
+
+    // 进度
+    @State private var barTime: Double = 0
     @State private var isScrubbing = false
+    @State private var scrubTime: Double = 0
     @State private var wasPlayingBeforeScrub = false
 
-    private let uiTimer = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
+    // 交互
+    @State private var dragOffset: CGFloat = 0
+    @State private var slideX: CGFloat = 0
+    @State private var volume: Double = 0.5
+    @State private var outputName: String = "本机扬声器"
+    @State private var userScrollPauseUntil: Date = .distantPast
+    @State private var resumeTask: Task<Void, Never>?
+
+    private var song: Song? { player.current }
+
+    private var totalDuration: Double {
+        if player.duration.isFinite && player.duration > 0 { return player.duration }
+        if let d = song?.duration, d.isFinite, d > 0 { return d }
+        return 0
+    }
+
+    private var shownTime: Double {
+        let raw = isScrubbing ? scrubTime : barTime
+        guard totalDuration > 0 else { return max(0, raw) }
+        return min(max(raw, 0), totalDuration)
+    }
+
+    private var fraction: Double {
+        guard totalDuration > 0 else { return 0 }
+        return min(max(shownTime / totalDuration, 0), 1)
+    }
+
+    private var remainingText: String {
+        guard totalDuration > 0 else { return "-0:00" }
+        return "-" + Fmt.duration(max(0, totalDuration - shownTime))
+    }
+
+    private var qualityBadge: String? {
+        let url = player.streamURL.lowercased()
+        if url.contains("flac") || url.contains("lossless") || url.contains("alac") { return "无损" }
+        if url.contains("br=320") || url.contains("320k") { return "320K" }
+        if song?.kind == "gd" { return "320K" }
+        return nil
+    }
+
+    private var isFavorite: Bool {
+        guard let s = song else { return false }
+        return store.isFavorite(s)
+    }
+
+    private var currentLyricIndex: Int {
+        let lines = player.lyrics
+        guard !lines.isEmpty else { return -1 }
+        let t = shownTime + 0.15
+        var idx = -1
+        for (i, l) in lines.enumerated() {
+            if l.time <= t { idx = i } else { break }
+        }
+        return idx
+    }
+
+    // MARK: Body
 
     var body: some View {
         GeometryReader { geo in
-            let coverSide = min(geo.size.width * 0.8, geo.size.height * 0.38)
-            let lyricHeight = min(150, max(84, geo.size.height * 0.16))
+            let side = min(geo.size.width - 44, geo.size.height * 0.44)
             ZStack {
                 ambientBackground
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
 
                 VStack(spacing: 0) {
-                    topBar
-                    Spacer(minLength: 10)
-                    coverArtwork(side: coverSide)
-                    Spacer(minLength: 16)
-                    songInfo
-                    progressSection
-                    if !player.lyrics.isEmpty {
-                        lyricSection(height: lyricHeight)
-                            .padding(.top, 12)
+                    grabber
+
+                    if lyricMode {
+                        lyricHeaderRow
+                            .padding(.top, 2)
+                        lyricsPane
+                    } else {
+                        Spacer(minLength: 6)
+                        bigCover(side: side)
+                        Spacer(minLength: 14)
+                        bigTitleRow
+                        Spacer(minLength: 6)
                     }
-                    Spacer(minLength: 8)
-                    controls
+
+                    progressSection
+                    controlsRow
+                    volumeRow
+                    bottomRow
                 }
-                .padding(.horizontal, 24)
-                .padding(.top, 6)
-                .padding(.bottom, 8)
-                .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+                .padding(.horizontal, 22)
+                .padding(.bottom, 4)
             }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
+        .offset(y: dragOffset)
         .preferredColorScheme(.dark)
-        .onReceive(uiTimer) { _ in
+        .onReceive(player.$progress) { value in
             guard !isScrubbing else { return }
-            let t = player.currentPlaybackTime
-            if abs(t - displayTime) > 0.01 {
-                displayTime = t
-            }
+            if abs(value - barTime) > 0.001 { barTime = value }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { _ in
+            refreshOutput()
         }
         .onChange(of: player.current?.id) { _ in
             isScrubbing = false
             scrubTime = 0
-            displayTime = 0
+            barTime = 0
+            slideX = 26
+            withAnimation(.spring(response: 0.5, dampingFraction: 0.9)) { slideX = 0 }
         }
         .task(id: player.current?.cover ?? "") {
             await loadArtwork(coverString: player.current?.cover ?? "")
+        }
+        .onAppear {
+            barTime = player.currentPlaybackTime
+            volume = Double(AVAudioSession.sharedInstance().outputVolume)
+            refreshOutput()
+        }
+        .onDisappear {
+            resumeTask?.cancel()
         }
         .sheet(isPresented: $showQueue) {
             NowPlayingQueueSheet()
@@ -70,28 +149,51 @@ struct NowPlayingView: View {
         }
     }
 
-    // MARK: 氛围背景（封面高斯模糊 + 压暗）
+    // MARK: 顶部拖拽小横条
+
+    private var grabber: some View {
+        Capsule(style: .continuous)
+            .fill(Color.white.opacity(0.32))
+            .frame(width: 46, height: 5)
+            .padding(.top, 8)
+            .frame(maxWidth: .infinity)
+            .frame(height: 26)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 2)
+                    .onChanged { value in
+                        let h = value.translation.height
+                        dragOffset = h > 0 ? h : h * 0.12
+                    }
+                    .onEnded { value in
+                        if value.translation.height > 110 || value.predictedEndTranslation.height > 240 {
+                            dismiss()
+                        } else {
+                            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                                dragOffset = 0
+                            }
+                        }
+                    }
+            )
+    }
+
+    // MARK: 氛围背景（模糊 + 压暗 + 降饱和）
 
     private var ambientBackground: some View {
         ZStack {
-            Color(hex: "0c0c0e")
+            Color(hex: "0a0a0c")
 
             if let art = artwork {
-                GeometryReader { geo in
-                    Image(uiImage: art)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
-                        .blur(radius: 55, opaque: true)
-                        .scaleEffect(1.25)
-                        .saturation(1.35)
-                        .id(ObjectIdentifier(art))
-                        .transition(.opacity)
-                }
+                Image(uiImage: art)
+                    .resizable()
+                    .scaledToFill()
+                    .blur(radius: 70, opaque: true)
+                    .saturation(0.45)
+                    .scaleEffect(1.35)
+                    .transition(.opacity)
             } else {
                 LinearGradient(
-                    colors: [pal.accent.opacity(0.34), Color(hex: "1a1816"), Color(hex: "0c0c0e")],
+                    colors: [Color(hex: "22201e"), Color(hex: "0d0d0f")],
                     startPoint: .top,
                     endPoint: .bottom
                 )
@@ -99,235 +201,238 @@ struct NowPlayingView: View {
             }
 
             LinearGradient(
-                colors: [Color.black.opacity(0.18), Color.black.opacity(0.42), Color.black.opacity(0.72)],
+                colors: [
+                    Color.black.opacity(0.42),
+                    Color.black.opacity(0.55),
+                    Color.black.opacity(0.78)
+                ],
                 startPoint: .top,
                 endPoint: .bottom
             )
         }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .animation(.easeInOut(duration: 0.6), value: artwork.map { ObjectIdentifier($0) })
     }
 
     @MainActor
     private func loadArtwork(coverString: String) async {
         guard !coverString.isEmpty, let url = URL(string: coverString) else {
-            withAnimation(.easeInOut(duration: 0.55)) { artwork = nil }
+            withAnimation(.easeInOut(duration: 0.5)) { artwork = nil }
             return
         }
         do {
             let (data, _) = try await URLSession.shared.data(from: url)
-            guard !Task.isCancelled, let img = UIImage(data: data),
-                  (player.current?.cover ?? "") == coverString else { return }
-            withAnimation(.easeInOut(duration: 0.85)) {
-                artwork = img
-            }
+            guard !Task.isCancelled, let img = UIImage(data: data) else { return }
+            withAnimation(.easeInOut(duration: 0.6)) { artwork = img }
         } catch {
-            guard !Task.isCancelled, (player.current?.cover ?? "") == coverString else { return }
-            withAnimation(.easeInOut(duration: 0.55)) { artwork = nil }
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.5)) { artwork = nil }
         }
     }
 
-    // MARK: 顶栏
+    // MARK: 封面
 
-    private var topBar: some View {
-        HStack(spacing: 0) {
-            Button(action: { dismiss() }) {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundColor(.white)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+    private func bigCover(side: CGFloat) -> some View {
+        coverContent(corner: 8)
+            .frame(width: side, height: side)
+            .matchedGeometryEffect(id: "cover", in: coverSpace)
+            .shadow(
+                color: Color.black.opacity(player.isPlaying ? 0.55 : 0.3),
+                radius: player.isPlaying ? 26 : 14,
+                x: 0,
+                y: player.isPlaying ? 18 : 8
+            )
+            .scaleEffect(player.isPlaying ? 1.0 : 0.9)
+            .animation(.spring(response: 0.45, dampingFraction: 0.75), value: player.isPlaying)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                withAnimation(.spring(response: 0.5, dampingFraction: 0.86)) { lyricMode = true }
             }
-            .buttonStyle(.plain)
-
-            Spacer(minLength: 0)
-
-            VStack(spacing: 1) {
-                Text("正在播放")
-                    .font(.system(size: 11, weight: .semibold))
-                    .tracking(2)
-                    .foregroundColor(.white.opacity(0.6))
-                if let song = player.current {
-                    Text(sourceName(for: song))
-                        .font(.system(size: 10))
-                        .foregroundColor(.white.opacity(0.42))
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 0)
-
-            Color.clear
-                .frame(width: 44, height: 44)
-        }
     }
 
-    // MARK: 方形大封面
+    private var smallCover: some View {
+        coverContent(corner: 6)
+            .frame(width: 58, height: 58)
+            .matchedGeometryEffect(id: "cover", in: coverSpace)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                withAnimation(.spring(response: 0.5, dampingFraction: 0.86)) { lyricMode = false }
+            }
+    }
 
-    private func coverArtwork(side: CGFloat) -> some View {
+    @ViewBuilder
+    private func coverContent(corner: CGFloat) -> some View {
         ZStack {
             if let art = artwork {
                 Image(uiImage: art)
                     .resizable()
                     .scaledToFill()
-                    .frame(width: side, height: side)
-                    .clipped()
-                    .id(ObjectIdentifier(art))
-                    .transition(.opacity)
             } else {
-                coverFallback
-                    .frame(width: side, height: side)
-                    .transition(.opacity)
+                LinearGradient(
+                    colors: [Color(hex: "3a3a3e"), Color(hex: "17171a")],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                Image(systemName: "music.note")
+                    .font(.system(size: 46, weight: .ultraLight))
+                    .foregroundColor(.white.opacity(0.5))
             }
         }
-        .frame(width: side, height: side)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.8)
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.6)
         )
-        .shadow(color: Color.black.opacity(0.5), radius: 26, x: 0, y: 16)
-        .scaleEffect(player.isPlaying ? 1.0 : 0.92)
-        .animation(.spring(response: 0.42, dampingFraction: 0.78), value: player.isPlaying)
     }
 
-    private var coverFallback: some View {
-        ZStack {
-            LinearGradient(
-                colors: [pal.accent.opacity(0.85), Color(hex: "231f1b")],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            Image(systemName: "music.note")
-                .font(.system(size: 54, weight: .ultraLight))
-                .foregroundColor(.white.opacity(0.85))
-        }
-    }
+    // MARK: 标题（左对齐 + 星标 + 更多）
 
-    // MARK: 歌曲信息（左对齐 + 右侧收藏）
+    private var titleColumn: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(song?.name ?? "未在播放")
+                .font(.system(size: lyricMode ? 19 : 22, weight: .semibold))
+                .foregroundColor(.white)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
 
-    private var songInfo: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(player.current?.name ?? "未在播放")
-                    .font(.system(size: 23, weight: .semibold))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                    .multilineTextAlignment(.leading)
-                Text(player.current?.artist ?? "")
-                    .font(.system(size: 15))
-                    .foregroundColor(.white.opacity(0.58))
-                    .lineLimit(1)
-                    .multilineTextAlignment(.leading)
-                if let err = player.errorText {
-                    Text(err)
-                        .font(.system(size: 11))
-                        .foregroundColor(Color(hex: "ff8a7a"))
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                        .padding(.top, 1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button(action: {
-                if let song = player.current { store.toggleFavorite(song) }
-            }) {
-                Image(systemName: isCurrentFavorite ? "heart.fill" : "heart")
-                    .font(.system(size: 21, weight: .medium))
-                    .foregroundColor(isCurrentFavorite ? Color.white : Color.white.opacity(0.82))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isCurrentFavorite ? "取消收藏" : "收藏")
+            Text(song?.artist ?? "")
+                .font(.system(size: lyricMode ? 14 : 15))
+                .foregroundColor(.white.opacity(0.55))
+                .lineLimit(1)
+                .multilineTextAlignment(.leading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .offset(x: slideX)
+        .opacity(slideX == 0 ? 1 : 0.02)
     }
 
-    // MARK: 细线进度条
+    private var bigTitleRow: some View {
+        HStack(alignment: .center, spacing: 8) {
+            titleColumn
+            starButton
+            moreMenu
+        }
+        .padding(.top, 2)
+    }
 
-    private var progressSection: some View {
-        let total = max(player.duration, 0)
-        let displayed = isScrubbing ? scrubTime : min(max(displayTime, 0), max(total, 0.01))
-        return VStack(spacing: 6) {
-            NowPlayingScrubber(
-                time: displayed,
-                duration: max(total, 0.01),
-                isScrubbing: isScrubbing,
-                onScrubChanged: { value in
-                    if !isScrubbing {
-                        wasPlayingBeforeScrub = player.isPlaying
-                        isScrubbing = true
-                    }
-                    scrubTime = value
-                },
-                onScrubEnded: { value in
-                    let target = max(0, min(value, max(total, 0.01)))
-                    scrubTime = target
-                    displayTime = target
-                    isScrubbing = false
-                    player.seek(target, resume: wasPlayingBeforeScrub)
-                }
-            )
-            .padding(.top, 2)
+    private var lyricHeaderRow: some View {
+        HStack(alignment: .center, spacing: 12) {
+            smallCover
+            titleColumn
+            starButton
+            moreMenu
+        }
+        .padding(.bottom, 6)
+    }
 
-            HStack {
-                Text(Fmt.duration(displayed))
-                Spacer()
-                Text(Fmt.duration(total))
+    private var starButton: some View {
+        Button(action: {
+            guard let s = song else { return }
+            store.toggleFavorite(s)
+        }) {
+            Image(systemName: isFavorite ? "star.fill" : "star")
+                .font(.system(size: 21, weight: .regular))
+                .foregroundColor(.white)
+                .frame(width: 40, height: 40)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleStyle())
+        .accessibilityLabel(isFavorite ? "取消收藏" : "收藏")
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Button {
+                if let s = song { store.toggleFavorite(s) }
+            } label: {
+                Label(isFavorite ? "取消收藏" : "收藏", systemImage: isFavorite ? "star.slash" : "star")
             }
-            .font(.system(size: 11, weight: .medium).monospacedDigit())
-            .foregroundColor(.white.opacity(0.5))
+            Button {
+                if let s = song { player.playNext(s) }
+            } label: {
+                Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward")
+            }
+            Button {
+                showQueue = true
+            } label: {
+                Label("播放列表", systemImage: "list.bullet")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 21, weight: .semibold))
+                .foregroundColor(.white)
+                .frame(width: 40, height: 40)
+                .contentShape(Rectangle())
         }
-        .padding(.top, 16)
+        .buttonStyle(PressScaleStyle())
     }
 
-    // MARK: 同步歌词（无歌词时整段隐藏）
+    // MARK: 歌词
 
-    private var currentLyricIndex: Int {
-        let lines = player.lyrics
-        guard !lines.isEmpty else { return -1 }
-        let t = (isScrubbing ? scrubTime : displayTime) + 0.2
-        var idx = -1
-        for (i, l) in lines.enumerated() {
-            if l.time <= t { idx = i } else { break }
+    private func lyricRow(index: Int, line: LyricLine) -> some View {
+        let active = index == currentLyricIndex
+        return VStack(alignment: .leading, spacing: active ? 6 : 4) {
+            Text(line.text)
+                .font(.system(size: active ? 28 : 24, weight: active ? .bold : .semibold))
+                .foregroundColor(active ? Color.white : Color.white.opacity(0.42))
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !line.translation.isEmpty {
+                Text(line.translation)
+                    .font(.system(size: active ? 15 : 13))
+                    .foregroundColor(Color.white.opacity(active ? 0.62 : 0.28))
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        return idx
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .animation(.easeInOut(duration: 0.25), value: active)
     }
 
-    private func lyricSection(height: CGFloat) -> some View {
+    private var lyricsPane: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 12) {
-                    ForEach(player.lyrics.indices, id: \.self) { i in
-                        let active = i == currentLyricIndex
-                        Text(player.lyrics[i].text)
-                            .font(.system(size: active ? 17 : 14, weight: active ? .semibold : .regular))
-                            .foregroundColor(active ? Color.white : Color.white.opacity(0.38))
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: .infinity)
-                            .scaleEffect(active ? 1.0 : 0.96)
-                            .id(i)
+                if player.lyrics.isEmpty {
+                    Text("暂无歌词")
+                        .font(.system(size: 16))
+                        .foregroundColor(.white.opacity(0.4))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 40)
+                } else {
+                    LazyVStack(alignment: .leading, spacing: 22) {
+                        ForEach(Array(player.lyrics.enumerated()), id: \.element.id) { item in
+                            lyricRow(index: item.offset, line: item.element)
+                                .id(item.offset)
+                        }
                     }
+                    .padding(.vertical, 110)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.vertical, max(16, height * 0.42))
-                .animation(.easeInOut(duration: 0.25), value: currentLyricIndex)
             }
-            .frame(height: height)
             .mask(
                 LinearGradient(
                     stops: [
                         .init(color: .clear, location: 0),
-                        .init(color: .black, location: 0.18),
-                        .init(color: .black, location: 0.82),
+                        .init(color: .black, location: 0.14),
+                        .init(color: .black, location: 0.86),
                         .init(color: .clear, location: 1)
                     ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
             )
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 6)
+                    .onChanged { _ in
+                        userScrollPauseUntil = Date().addingTimeInterval(3)
+                        scheduleResume(proxy)
+                    }
+            )
             .onChange(of: currentLyricIndex) { idx in
-                guard idx >= 0 else { return }
-                withAnimation(.easeInOut(duration: 0.3)) {
+                guard idx >= 0, Date() >= userScrollPauseUntil else { return }
+                withAnimation(.easeInOut(duration: 0.45)) {
                     proxy.scrollTo(idx, anchor: .center)
                 }
             }
@@ -335,48 +440,139 @@ struct NowPlayingView: View {
                 let idx = currentLyricIndex
                 guard idx >= 0 else { return }
                 DispatchQueue.main.async {
-                    withAnimation(.easeInOut(duration: 0.3)) {
+                    withAnimation(.easeInOut(duration: 0.45)) {
                         proxy.scrollTo(idx, anchor: .center)
                     }
                 }
             }
         }
+        .frame(maxHeight: .infinity)
+        .transition(.opacity.combined(with: .offset(y: 18)))
     }
 
-    // MARK: 五个控制按钮
-
-    private var controls: some View {
-        HStack(spacing: 0) {
-            controlButton(symbol: modeSymbol, size: 18) {
-                player.toggleMode()
+    private func scheduleResume(_ proxy: ScrollViewProxy) {
+        resumeTask?.cancel()
+        resumeTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_200_000_000)
+            guard !Task.isCancelled else { return }
+            let idx = currentLyricIndex
+            guard idx >= 0 else { return }
+            withAnimation(.easeInOut(duration: 0.45)) {
+                proxy.scrollTo(idx, anchor: .center)
             }
-            controlButton(symbol: "backward.fill", size: 25) {
+        }
+    }
+
+    // MARK: 进度条
+
+    private var progressSection: some View {
+        VStack(spacing: 8) {
+            ZStack(alignment: .top) {
+                NowPlayingBar(
+                    fraction: fraction,
+                    isScrubbing: isScrubbing,
+                    smooth: player.isPlaying && !isScrubbing,
+                    onChanged: { ratio in
+                        if !isScrubbing {
+                            wasPlayingBeforeScrub = player.isPlaying
+                            isScrubbing = true
+                        }
+                        scrubTime = ratio * max(totalDuration, 0.01)
+                    },
+                    onEnded: { ratio in
+                        let target = ratio * max(totalDuration, 0.01)
+                        scrubTime = target
+                        barTime = target
+                        isScrubbing = false
+                        player.seek(target, resume: wasPlayingBeforeScrub)
+                    }
+                )
+
+                if isScrubbing {
+                    Text(Fmt.duration(scrubTime))
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule(style: .continuous).fill(Color.white.opacity(0.18))
+                        )
+                        .offset(y: -24)
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(height: 22)
+
+            ZStack {
+                HStack(spacing: 0) {
+                    Text(Fmt.duration(shownTime))
+                    Spacer(minLength: 8)
+                    Text(remainingText)
+                }
+                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .foregroundColor(.white.opacity(0.55))
+
+                if let badge = qualityBadge {
+                    Text(badge)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.white.opacity(0.72))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .stroke(Color.white.opacity(0.28), lineWidth: 0.8)
+                        )
+                }
+            }
+        }
+        .padding(.top, 12)
+    }
+
+    // MARK: 控制排（随机 / 上一首 / 播放暂停 / 下一首 / 循环）
+
+    private var controlsRow: some View {
+        HStack(spacing: 0) {
+            iconButton(symbol: "shuffle", size: 20, active: player.playMode == 2, enabled: song != nil) {
+                player.toggleShuffle()
+            }
+            iconButton(symbol: "backward.fill", size: 28, active: true, enabled: song != nil) {
                 player.prev()
             }
             playPauseButton
-            controlButton(symbol: "forward.fill", size: 25) {
+            iconButton(symbol: "forward.fill", size: 28, active: true, enabled: song != nil) {
                 player.next()
             }
-            controlButton(symbol: "list.bullet", size: 19) {
-                showQueue = true
+            iconButton(
+                symbol: player.playMode == 1 ? "repeat.1" : "repeat",
+                size: 20,
+                active: player.playMode == 1,
+                enabled: song != nil
+            ) {
+                player.toggleRepeatOne()
             }
         }
-        .frame(height: 64)
-        .padding(.top, 6)
+        .frame(height: 72)
+        .padding(.top, 8)
     }
 
-    private func controlButton(symbol: String, size: CGFloat, action: @escaping () -> Void) -> some View {
+    private func iconButton(
+        symbol: String,
+        size: CGFloat,
+        active: Bool,
+        enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: size, weight: .medium))
-                .foregroundColor(.white)
+                .foregroundColor(active ? Color.white : Color.white.opacity(0.38))
                 .frame(maxWidth: .infinity)
-                .frame(height: 64)
+                .frame(height: 72)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleStyle())
+        .disabled(!enabled)
         .frame(maxWidth: .infinity)
-        .contentShape(Rectangle())
     }
 
     private var playPauseButton: some View {
@@ -386,76 +582,124 @@ struct NowPlayingView: View {
                     ProgressView()
                         .progressViewStyle(.circular)
                         .tint(.white)
-                        .frame(width: 44, height: 44)
+                        .scaleEffect(1.15)
                 } else {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 42, weight: .semibold))
+                        .font(.system(size: 46, weight: .semibold))
                         .foregroundColor(.white)
                         .offset(x: player.isPlaying ? 0 : 2)
+                        .modifier(SymbolReplaceModifier())
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 64)
+            .frame(height: 72)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScaleStyle())
+        .disabled(song == nil)
         .frame(maxWidth: .infinity)
-        .contentShape(Rectangle())
     }
 
-    private var modeSymbol: String {
-        switch player.playMode {
-        case 1: return "repeat.1"
-        case 2: return "shuffle"
-        default: return "repeat"
+    // MARK: 音量
+
+    private var volumeRow: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "speaker.fill")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(.white.opacity(0.55))
+
+            VolumeSlider(value: $volume)
+                .frame(height: 20)
+
+            Image(systemName: "speaker.wave.3.fill")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(.white.opacity(0.72))
         }
+        .padding(.top, 14)
+        .background(
+            SystemVolumeWriter(volume: volume)
+                .frame(width: 1, height: 1)
+                .opacity(0.01)
+                .allowsHitTesting(false)
+        )
     }
 
-    private var isCurrentFavorite: Bool {
-        guard let song = player.current else { return false }
-        return store.isFavorite(song)
+    // MARK: 底排（输出设备 / 歌词 / 播放列表）
+
+    private var bottomRow: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 7) {
+                RoutePicker()
+                    .frame(width: 28, height: 26)
+                Text(outputName)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(.white.opacity(0.7))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button(action: {
+                withAnimation(.spring(response: 0.5, dampingFraction: 0.86)) {
+                    lyricMode.toggle()
+                }
+            }) {
+                Image(systemName: lyricMode ? "quote.bubble.fill" : "quote.bubble")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundColor(lyricMode ? Color.white : Color.white.opacity(0.7))
+                    .frame(width: 46, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressScaleStyle())
+            .accessibilityLabel("歌词")
+
+            Button(action: { showQueue = true }) {
+                Image(systemName: "list.bullet")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundColor(.white.opacity(0.7))
+                    .frame(width: 46, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressScaleStyle())
+            .accessibilityLabel("播放列表")
+        }
+        .frame(height: 46)
+        .padding(.top, 8)
     }
 
-    private func sourceName(for song: Song) -> String {
-        switch song.kind {
-        case "netease": return "网易云音乐 · 直连"
-        case "itunes": return "Apple iTunes · 30 秒试听"
-        case "gd": return "GD 聚合音源"
-        case "custom": return "自定义音源"
-        default: return "Orbis 音库"
+    // MARK: 工具
+
+    private func refreshOutput() {
+        let outs = AVAudioSession.sharedInstance().currentRoute.outputs
+        if let first = outs.first {
+            outputName = first.portName
+        } else {
+            outputName = "本机扬声器"
         }
     }
 }
 
-// MARK: - 细线进度条
+// MARK: - 细线进度条（无圆点，拖动加粗 + 气泡）
 
-private struct NowPlayingScrubber: View {
-    let time: Double
-    let duration: Double
+private struct NowPlayingBar: View {
+    let fraction: Double
     let isScrubbing: Bool
-    let onScrubChanged: (Double) -> Void
-    let onScrubEnded: (Double) -> Void
+    let smooth: Bool
+    let onChanged: (Double) -> Void
+    let onEnded: (Double) -> Void
 
     var body: some View {
         GeometryReader { geo in
             let width = max(geo.size.width, 1)
-            let ratio = CGFloat(min(max(duration > 0 ? time / duration : 0, 0), 1))
-            let trackHeight: CGFloat = isScrubbing ? 7 : 4
-            let knobSize: CGFloat = isScrubbing ? 14 : 9
-            let knobX = min(max(width * ratio - knobSize / 2, 0), max(width - knobSize, 0))
+            let ratio = CGFloat(min(max(fraction, 0), 1))
+            let trackHeight: CGFloat = isScrubbing ? 8 : 4
 
             ZStack(alignment: .leading) {
                 Capsule(style: .continuous)
-                    .fill(Color.white.opacity(0.22))
+                    .fill(Color.white.opacity(0.26))
                     .frame(width: width, height: trackHeight)
                 Capsule(style: .continuous)
-                    .fill(Color.white.opacity(0.92))
-                    .frame(width: max(0, width * ratio), height: trackHeight)
-                Circle()
                     .fill(Color.white)
-                    .frame(width: knobSize, height: knobSize)
-                    .offset(x: knobX)
-                    .shadow(color: Color.black.opacity(0.25), radius: 2, y: 1)
+                    .frame(width: max(width * ratio, 0), height: trackHeight)
             }
             .frame(width: width, height: geo.size.height, alignment: .leading)
             .contentShape(Rectangle())
@@ -463,16 +707,115 @@ private struct NowPlayingScrubber: View {
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         let x = min(max(value.location.x, 0), width)
-                        onScrubChanged(Double(x / width) * duration)
+                        onChanged(Double(x / width))
                     }
                     .onEnded { value in
                         let x = min(max(value.location.x, 0), width)
-                        onScrubEnded(Double(x / width) * duration)
+                        onEnded(Double(x / width))
                     }
             )
-            .animation(.easeInOut(duration: 0.16), value: isScrubbing)
+            .animation(.easeOut(duration: 0.16), value: isScrubbing)
+            .animation(fillAnimation, value: fraction)
         }
-        .frame(height: 30)
+        .frame(height: 22)
+    }
+
+    private var fillAnimation: Animation? {
+        if isScrubbing { return nil }
+        return smooth ? .linear(duration: 0.5) : nil
+    }
+}
+
+// MARK: - 音量条
+
+private struct VolumeSlider: View {
+    @Binding var value: Double
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(geo.size.width, 1)
+            let ratio = CGFloat(min(max(value, 0), 1))
+
+            ZStack(alignment: .leading) {
+                Capsule(style: .continuous)
+                    .fill(Color.white.opacity(0.22))
+                    .frame(width: width, height: 4)
+                Capsule(style: .continuous)
+                    .fill(Color.white.opacity(0.92))
+                    .frame(width: max(width * ratio, 0), height: 4)
+            }
+            .frame(width: width, height: geo.size.height, alignment: .leading)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { v in
+                        value = Double(min(max(v.location.x, 0), width) / width)
+                    }
+            )
+        }
+        .frame(height: 20)
+    }
+}
+
+// MARK: - 系统音量写入（隐藏 MPVolumeView）
+
+private struct SystemVolumeWriter: UIViewRepresentable {
+    let volume: Double
+
+    func makeUIView(context: Context) -> MPVolumeView {
+        let view = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        view.showsRouteButton = false
+        view.showsVolumeSlider = true
+        return view
+    }
+
+    func updateUIView(_ uiView: MPVolumeView, context: Context) {
+        guard let slider = uiView.subviews.compactMap({ $0 as? UISlider }).first else { return }
+        let target = Float(min(max(volume, 0), 1))
+        if abs(slider.value - target) > 0.008 {
+            slider.setValue(target, animated: false)
+        }
+    }
+}
+
+// MARK: - AirPlay / 输出设备按钮
+
+private struct RoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.tintColor = UIColor.white.withAlphaComponent(0.75)
+        view.activeTintColor = UIColor.white
+        view.prioritizesVideoDevices = false
+        return view
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
+        uiView.tintColor = UIColor.white.withAlphaComponent(0.75)
+        uiView.activeTintColor = UIColor.white
+    }
+}
+
+// MARK: - 按下缩放
+
+struct PressScaleStyle: ButtonStyle {
+    var scale: CGFloat = 0.92
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? scale : 1)
+            .animation(.spring(response: 0.26, dampingFraction: 0.6), value: configuration.isPressed)
+    }
+}
+
+// MARK: - 播放暂停图标替换动画
+
+private struct SymbolReplaceModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 17.0, *) {
+            content.contentTransition(.symbolEffect(.replace))
+        } else {
+            content
+        }
     }
 }
 
