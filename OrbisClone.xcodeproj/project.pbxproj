@@ -17,6 +17,7 @@
 		1F437528A41A1DD2C2BC52B8 /* LegadoEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0349A58776342774FCBFCA6 /* LegadoEngine.swift */; };
 		3BE1B2A580AB370A15FE4211 /* MiniZip.swift in Sources */ = {isa = PBXBuildFile; fileRef = A419D770AF8A3E3C76065251 /* MiniZip.swift */; };
 		E164C9908D6E8881AF5FE4C6 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070144221F36D3FDECB4C399 /* Models.swift */; };
+		D0C5E2A1B7F34A9C8D6E1201 /* DocumentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0C5E2A1B7F34A9C8D6E1202 /* DocumentPicker.swift */; };
 		00ED783AFD2E764C3B0880C7 /* Net.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AA3C569504A37C67064C347 /* Net.swift */; };
 		F4625D87F2AF47771F153417 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B759C5A8E8895B528E1471F /* Theme.swift */; };
 		803802D8893411D150778FC4 /* VideoService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F10BE4EF4879BBCC17A8555 /* VideoService.swift */; };
@@ -50,6 +51,7 @@
 		E0349A58776342774FCBFCA6 /* LegadoEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LegadoEngine.swift; sourceTree = "<group>"; };
 		A419D770AF8A3E3C76065251 /* MiniZip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniZip.swift; sourceTree = "<group>"; };
 		070144221F36D3FDECB4C399 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		D0C5E2A1B7F34A9C8D6E1202 /* DocumentPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentPicker.swift; sourceTree = "<group>"; };
 		9AA3C569504A37C67064C347 /* Net.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Net.swift; sourceTree = "<group>"; };
 		8B759C5A8E8895B528E1471F /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		2F10BE4EF4879BBCC17A8555 /* VideoService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoService.swift; sourceTree = "<group>"; };
@@ -133,6 +135,7 @@
 				E0349A58776342774FCBFCA6 /* LegadoEngine.swift */,
 				A419D770AF8A3E3C76065251 /* MiniZip.swift */,
 				070144221F36D3FDECB4C399 /* Models.swift */,
+				D0C5E2A1B7F34A9C8D6E1202 /* DocumentPicker.swift */,
 				9AA3C569504A37C67064C347 /* Net.swift */,
 				8B759C5A8E8895B528E1471F /* Theme.swift */,
 				2F10BE4EF4879BBCC17A8555 /* VideoService.swift */,
@@ -267,6 +270,7 @@
 				1F437528A41A1DD2C2BC52B8 /* LegadoEngine.swift in Sources */,
 				3BE1B2A580AB370A15FE4211 /* MiniZip.swift in Sources */,
 				E164C9908D6E8881AF5FE4C6 /* Models.swift in Sources */,
+				D0C5E2A1B7F34A9C8D6E1201 /* DocumentPicker.swift in Sources */,
 				00ED783AFD2E764C3B0880C7 /* Net.swift in Sources */,
 				F4625D87F2AF47771F153417 /* Theme.swift in Sources */,
 				803802D8893411D150778FC4 /* VideoService.swift in Sources */,

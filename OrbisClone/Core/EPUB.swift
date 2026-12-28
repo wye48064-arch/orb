@@ -21,7 +21,7 @@ final class OPFDelegate: NSObject, XMLParserDelegate {
     private var currentText: String = ""
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
-        let name = elementName.lowercased()
+        let name = normalize(elementName)
         if name == "item" {
             let id = attributeDict["id"] ?? ""
             manifest[id] = [
@@ -44,11 +44,18 @@ final class OPFDelegate: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
-        let name = elementName.lowercased()
+        let name = normalize(elementName)
         let t = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
         if name == "title" && title.isEmpty && !t.isEmpty { title = t }
         if name == "creator" && creator.isEmpty && !t.isEmpty { creator = t }
         currentText = ""
+    }
+
+    /// 去掉命名空间前缀（如 opf:item → item）并转小写
+    private func normalize(_ elementName: String) -> String {
+        let lower = elementName.lowercased()
+        if let i = lower.lastIndex(of: ":") { return String(lower[lower.index(after: i)...]) }
+        return lower
     }
 }
 
@@ -58,14 +65,14 @@ enum EPUBParser {
         if files.isEmpty { return nil }
 
         var opfPath = ""
-        if let container = files["META-INF/container.xml"],
+        if let container = lookup(files, "META-INF/container.xml"),
            let s = String(data: container, encoding: .utf8) {
             opfPath = firstMatch(s, pattern: "full-path=\"([^\"]+)\"") ?? ""
         }
-        if opfPath.isEmpty {
+        if opfPath.isEmpty || lookup(files, opfPath) == nil {
             opfPath = files.keys.first(where: { $0.lowercased().hasSuffix(".opf") }) ?? ""
         }
-        guard !opfPath.isEmpty, let opfData = files[opfPath] else { return nil }
+        guard !opfPath.isEmpty, let opfData = lookup(files, opfPath) else { return nil }
 
         let delegate = OPFDelegate()
         let parser = XMLParser(data: opfData)
@@ -74,11 +81,23 @@ enum EPUBParser {
 
         let baseDir = (opfPath as NSString).deletingLastPathComponent
 
+        func chapterFrom(_ chData: Data) -> EPUBChapter? {
+            let s = Net.decode(data: chData)
+            var body = extractBody(s)
+            if body.isEmpty { body = s }
+            let html = sanitizeBody(body)
+            if html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
+            var title = extractTitle(s)
+            if title.isEmpty { title = "第 ? 章" }
+            if title.count > 60 { title = String(title.prefix(60)) }
+            return EPUBChapter(title: title, html: html)
+        }
+
         var chapters: [EPUBChapter] = []
         for idref in delegate.spine {
             guard let item = delegate.manifest[idref], let href = item["href"] else { continue }
             let path = joinPath(baseDir, removingFragment(href))
-            guard let chData = files[path] else { continue }
+            guard let chData = lookup(files, path) else { continue }
             let s = Net.decode(data: chData)
             var body = extractBody(s)
             if body.isEmpty { body = s }
@@ -88,6 +107,35 @@ enum EPUBParser {
             if title.isEmpty { title = "第 \(chapters.count + 1) 章" }
             if title.count > 60 { title = String(title.prefix(60)) }
             chapters.append(EPUBChapter(title: title, html: html))
+        }
+        // spine 为空或无有效章节时，回退到 manifest 里的所有 html/xhtml 条目
+        if chapters.isEmpty {
+            let htmlHrefs: [String] = delegate.manifest.values.compactMap { item -> String? in
+                let mt = (item["media-type"] ?? "").lowercased()
+                guard mt.contains("html") || mt.contains("xml") else { return nil }
+                let href = item["href"] ?? ""
+                return href.isEmpty ? nil : href
+            }.sorted()
+            for href in htmlHrefs {
+                let path = joinPath(baseDir, removingFragment(href))
+                guard let chData = lookup(files, path), let ch = chapterFrom(chData) else { continue }
+                var ch2 = ch
+                if ch2.title.isEmpty { ch2.title = "第 \(chapters.count + 1) 章" }
+                chapters.append(ch2)
+            }
+        }
+        // 最后兜底：把 zip 里的 xhtml/html 文件按路径排序全部当章节
+        if chapters.isEmpty {
+            let keys = files.keys.filter {
+                let l = $0.lowercased()
+                return l.hasSuffix(".xhtml") || l.hasSuffix(".html") || l.hasSuffix(".htm")
+            }.sorted()
+            for k in keys {
+                guard let chData = files[k], let ch = chapterFrom(chData) else { continue }
+                var ch2 = ch
+                if ch2.title.isEmpty || ch2.title == "第 ? 章" { ch2.title = "第 \(chapters.count + 1) 章" }
+                chapters.append(ch2)
+            }
         }
         if chapters.isEmpty { return nil }
 
@@ -113,10 +161,23 @@ enum EPUBParser {
         }
         if !coverHref.isEmpty {
             let path = joinPath(baseDir, coverHref)
-            coverData = files[path]
+            coverData = lookup(files, path)
         }
 
         return EPUBResult(title: delegate.title, author: delegate.creator, cover: coverData, chapters: chapters)
+    }
+
+    /// 大小写不敏感地查找 zip 内文件：先精确匹配 → 忽略大小写 → 按文件名匹配
+    static func lookup(_ files: [String: Data], _ path: String) -> Data? {
+        if let d = files[path] { return d }
+        let lowered = path.lowercased()
+        if let hit = files.first(where: { $0.key.lowercased() == lowered }) { return hit.value }
+        let base = lowered.split(separator: "/").last.map(String.init) ?? lowered
+        if let hit = files.first(where: {
+            let k = $0.key.lowercased().split(separator: "/").last.map(String.init) ?? ""
+            return k == base
+        }) { return hit.value }
+        return nil
     }
 
     static func joinPath(_ base: String, _ href: String) -> String {

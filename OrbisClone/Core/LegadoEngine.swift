@@ -183,12 +183,25 @@ enum Legado {
     }
 
     static func parseSources(_ data: Data) -> [BookSource] {
-        guard let root = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else { return [] }
+        var clean = data
+        if clean.count >= 3 {
+            let p = [UInt8](clean.prefix(3))
+            if p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF { clean = clean.dropFirst(3) }
+        }
+        guard let root = try? JSONSerialization.jsonObject(with: clean, options: [.fragmentsAllowed]) else { return [] }
         var arr: [[String: Any]] = []
         if let list = root as? [[String: Any]] {
             arr = list
         } else if let dict = root as? [String: Any] {
             if let list = dict["bookSources"] as? [[String: Any]] {
+                arr = list
+            } else if let list = dict["bookSource"] as? [[String: Any]] {
+                arr = list
+            } else if let list = dict["sources"] as? [[String: Any]] {
+                arr = list
+            } else if let inner = dict["data"] as? [String: Any], let list = inner["bookSources"] as? [[String: Any]] {
+                arr = list
+            } else if let list = dict["data"] as? [[String: Any]] {
                 arr = list
             } else if dict["bookSourceName"] != nil || dict["bookSourceUrl"] != nil {
                 arr = [dict]

@@ -40,7 +40,10 @@ enum MiniZip {
             let localOffset = Int(readU32(bytes, p + 42))
             if p + 46 + nameLen > n { break }
             let nameData = Data(bytes[(p + 46)..<(p + 46 + nameLen)])
-            let name = String(data: nameData, encoding: .utf8) ?? String(data: nameData, encoding: .isoLatin1) ?? ""
+            var name = (String(data: nameData, encoding: .utf8) ?? String(data: nameData, encoding: .isoLatin1) ?? "")
+                .replacingOccurrences(of: "\\", with: "/")
+            while name.hasPrefix("./") { name.removeFirst(2) }
+            if name.hasPrefix("/") { name.removeFirst() }
             p += 46 + nameLen + extraLen + commentLen
 
             if name.hasSuffix("/") || name.isEmpty { continue }

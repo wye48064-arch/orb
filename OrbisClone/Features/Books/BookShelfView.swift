@@ -17,9 +17,11 @@ struct BookShelfView: View {
         GridItem(.flexible(), spacing: 14)
     ]
 
-    private var allowedTypes: [UTType] {
-        var types: [UTType] = [.plainText]
+    private var bookTypes: [UTType] {
+        var types: [UTType] = [.plainText, .text]
         if let epub = UTType(filenameExtension: "epub") { types.append(epub) }
+        // 带上 .data 兜底，避免部分文件提供方把 txt 标成通用类型导致文件不可选
+        types.append(.data)
         return types
     }
 
@@ -48,8 +50,19 @@ struct BookShelfView: View {
                 .padding(.bottom, 24)
             }
         }
-        .fileImporter(isPresented: $showImporter, allowedContentTypes: allowedTypes, allowsMultipleSelection: true) { result in
-            handleImport(result)
+        .sheet(isPresented: $showImporter) {
+            DocumentPicker(
+                contentTypes: bookTypes,
+                allowsMultipleSelection: false,
+                onPick: { urls in
+                    showImporter = false
+                    // 等选择器完全收起后再解析，避免转场卡顿
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        handlePicked(urls)
+                    }
+                },
+                onCancel: { showImporter = false }
+            )
         }
         .sheet(isPresented: $showOnlineSearch) {
             OnlineSearchView()
@@ -172,29 +185,27 @@ struct BookShelfView: View {
 
     // MARK: 导入处理
 
-    private func handleImport(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            var ok = 0
-            var lastErr = ""
-            for url in urls {
-                let r = store.importLocalFile(url: url)
-                switch r {
-                case .local:
-                    ok += 1
-                case .failure(let msg):
-                    lastErr = msg
-                default:
-                    break
-                }
+    private func handlePicked(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        var okTitles: [String] = []
+        var lastErr = ""
+        for url in urls {
+            let r = store.importLocalFile(url: url)
+            switch r {
+            case .local(let book, _, _):
+                okTitles.append(book.title)
+            case .failure(let msg):
+                lastErr = msg
+            default:
+                break
             }
-            if ok > 0 {
-                store.showToast("已导入 \(ok) 本书")
-            } else if !lastErr.isEmpty {
-                store.showToast("导入失败：\(lastErr)")
-            }
-        case .failure(let err):
-            store.showToast("选择文件失败：\(err.localizedDescription)")
+        }
+        if okTitles.count == 1 {
+            store.showToast("已导入《\(okTitles[0])》")
+        } else if okTitles.count > 1 {
+            store.showToast("已导入 \(okTitles.count) 本书")
+        } else if !lastErr.isEmpty {
+            store.showToast("导入失败：\(lastErr)")
         }
     }
 }

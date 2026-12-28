@@ -30,13 +30,20 @@ struct HomeView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: 0) {
-                    if player.current != nil {
-                        MiniPlayerBar(showNow: $showNow)
-                    }
-                    OrbisTabBar(tab: $tab)
-                }
+                // 只占位，不随键盘移动；真正的底栏独立悬浮在最下方
+                Color.clear.frame(height: bottomBarHeight)
             }
+
+            // 底部栏（迷你播放条 + Tab 栏）：忽略键盘安全区，输入法弹出时固定在屏幕底部不被顶起
+            VStack(spacing: 0) {
+                if player.current != nil {
+                    MiniPlayerBar(showNow: $showNow)
+                }
+                OrbisTabBar(tab: $tab)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+            .zIndex(4)
 
             if let t = store.toast {
                 ToastView(text: t)
@@ -52,6 +59,11 @@ struct HomeView: View {
                 .environmentObject(player)
                 .environment(\.orbis, pal)
         }
+    }
+
+    /// 底部栏占位高度（Tab 栏约 56pt，迷你播放条约 62pt）
+    private var bottomBarHeight: CGFloat {
+        player.current != nil ? 122 : 58
     }
 }
 

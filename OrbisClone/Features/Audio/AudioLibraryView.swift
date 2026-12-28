@@ -32,6 +32,7 @@ struct AudioLibraryView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 30)
             }
+            .scrollDismissesKeyboard(.interactively)
         }
         .sheet(isPresented: $showSources) {
             AudioSourceView()

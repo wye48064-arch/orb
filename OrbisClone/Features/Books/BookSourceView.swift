@@ -14,7 +14,7 @@ struct BookSourceView: View {
     @State private var showFileImporter = false
 
     private var fileTypes: [UTType] {
-        [.json, .plainText, .data]
+        [.json, .plainText, .text, .data]
     }
 
     var body: some View {
@@ -46,8 +46,18 @@ struct BookSourceView: View {
                     .environmentObject(store)
                     .environment(\.orbis, pal)
             }
-            .fileImporter(isPresented: $showFileImporter, allowedContentTypes: fileTypes, allowsMultipleSelection: false) { result in
-                handleFileImport(result)
+            .sheet(isPresented: $showFileImporter) {
+                DocumentPicker(
+                    contentTypes: fileTypes,
+                    allowsMultipleSelection: false,
+                    onPick: { urls in
+                        showFileImporter = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            if let url = urls.first { handlePickedFile(url) }
+                        }
+                    },
+                    onCancel: { showFileImporter = false }
+                )
             }
         }
     }
@@ -273,24 +283,19 @@ struct BookSourceView: View {
         }
     }
 
-    private func handleFileImport(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            guard let url = urls.first else { return }
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            if let data = try? Data(contentsOf: url) {
-                let n = store.importBookSourcesData(data)
-                if n > 0 {
-                    store.showToast("已新增 \(n) 个书源")
-                } else {
-                    store.showToast("未解析到新书源（可能已存在或格式不符）")
-                }
+    private func handlePickedFile(_ url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            let n = store.importBookSourcesData(data)
+            if n > 0 {
+                store.showToast("已新增 \(n) 个书源（共 \(store.state.bookSources.count) 个）")
             } else {
-                store.showToast("读取文件失败")
+                store.showToast("未解析到新书源（可能已全部存在或格式不符）")
             }
-        case .failure(let err):
-            store.showToast("选择文件失败：\(err.localizedDescription)")
+        } catch {
+            store.showToast("读取文件失败：\(error.localizedDescription)")
         }
     }
 

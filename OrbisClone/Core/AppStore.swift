@@ -281,22 +281,74 @@ final class AppStore: ObservableObject {
     }
 
     func decodeText(_ data: Data) -> String? {
-        if let s = String(data: data, encoding: .utf8) { return s }
-        if let s = Net.gbDecode(data) { return s }
-        if let s = String(data: data, encoding: .utf16) { return s }
-        return String(data: data, encoding: .isoLatin1)
+        guard !data.isEmpty else { return nil }
+        let base = data.startIndex
+        // 1. UTF-16 BOM（先判断，避免被 GB18030「成功解码」成乱码）
+        if data.count >= 2 {
+            let b0 = data[base], b1 = data[base + 1]
+            if b0 == 0xFF && b1 == 0xFE, let s = String(data: data, encoding: .utf16LittleEndian) {
+                return stripBOM(s)
+            }
+            if b0 == 0xFE && b1 == 0xFF, let s = String(data: data, encoding: .utf16BigEndian) {
+                return stripBOM(s)
+            }
+        }
+        // 2. 去掉 UTF-8 BOM
+        var body = data
+        if data.count >= 3, data[base] == 0xEF, data[base + 1] == 0xBB, data[base + 2] == 0xBF {
+            body = data.subdata(in: (base + 3)..<data.endIndex)
+        }
+        // 3. UTF-8 → GB18030 → UTF-16 → Latin1
+        if let s = String(data: body, encoding: .utf8), !s.contains("\u{FFFD}") { return stripBOM(s) }
+        if let s = Net.gbDecode(body), !s.contains("\u{FFFD}") { return stripBOM(s) }
+        if let s = String(data: body, encoding: .utf16), !s.contains("\u{FFFD}") { return stripBOM(s) }
+        if let s = String(data: body, encoding: .isoLatin1) { return stripBOM(s) }
+        return nil
+    }
+
+    private func stripBOM(_ s: String) -> String {
+        if s.hasPrefix("\u{FEFF}") { return String(s.dropFirst()) }
+        return s
+    }
+
+    /// 粗略判断是否为二进制文件（PDF、mobi、图片、压缩包等）
+    private func looksBinary(_ data: Data) -> Bool {
+        let n = min(data.count, 8192)
+        guard n > 0 else { return false }
+        let base = data.startIndex
+        // 带 UTF-16 BOM 的按文本处理
+        if n >= 2 {
+            let b0 = data[base], b1 = data[base + 1]
+            if (b0 == 0xFF && b1 == 0xFE) || (b0 == 0xFE && b1 == 0xFF) { return false }
+        }
+        // %PDF
+        if n >= 4, data[base] == 0x25, data[base + 1] == 0x50, data[base + 2] == 0x44, data[base + 3] == 0x46 {
+            return true
+        }
+        var zeros = 0
+        for i in 0..<n where data[base + i] == 0 { zeros += 1 }
+        return zeros > max(2, n / 50)
     }
 
     func importLocalFile(url: URL) -> BookAddResult {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url) else { return .failure("读取文件失败") }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            return .failure("读取文件失败：\(error.localizedDescription)")
+        }
+        if data.isEmpty { return .failure("文件内容为空") }
         let ext = url.pathExtension.lowercased()
         let name = url.deletingPathExtension().lastPathComponent
-        let isZip = data.count > 4 && data[0] == 0x50 && data[1] == 0x4b
+        if ["pdf", "mobi", "azw", "azw3", "djvu", "doc", "docx", "rtf"].contains(ext) {
+            return .failure("暂不支持 .\(ext.uppercased()) 格式，目前仅支持 TXT 与 EPUB")
+        }
+        let isZip = data.count > 4 && data[data.startIndex] == 0x50 && data[data.startIndex + 1] == 0x4b
         if ext == "epub" || (isZip && ext != "txt") {
             guard let parsed = EPUBParser.parse(data), !parsed.chapters.isEmpty else {
-                return .failure("EPUB 解析失败（文件可能加密或损坏）")
+                return .failure("EPUB 解析失败（文件可能加密、损坏或不是标准 EPUB）")
             }
             var book = Book()
             book.id = UUID().uuidString
@@ -319,7 +371,11 @@ final class AppStore: ObservableObject {
             }
             return .failure("导入失败")
         }
-        guard let text = decodeText(data) else { return .failure("文本解码失败") }
+        if looksBinary(data) {
+            return .failure("不是可读取的文本文件（.\(ext.isEmpty ? "无扩展名" : ext)），目前仅支持 TXT 与 EPUB")
+        }
+        guard let raw = decodeText(data) else { return .failure("文本解码失败（不是有效的 UTF-8 / GBK 文本）") }
+        let text = stripBOM(raw)
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .failure("文件内容为空") }
         let chapters = TXTParser.split(text)
         var book = Book()
@@ -341,9 +397,16 @@ final class AppStore: ObservableObject {
     func importBookSources(_ sources: [BookSource]) -> Int {
         var added = 0
         for var s in sources {
-            if let i = state.bookSources.firstIndex(where: {
-                $0.id == s.id || ($0.url == s.url && !s.url.isEmpty) || ($0.name == s.name && $0.kind == s.kind)
-            }) {
+            // 以 URL 作为主键：同名不同 URL 的书源（如多个「笔趣阁」）必须各自保留；
+            // 仅当 URL 为空（或非 legado 内置源）时才退回按 name + kind 匹配
+            let matchIndex = state.bookSources.firstIndex(where: { existing in
+                if existing.id == s.id { return true }
+                if !s.url.isEmpty && existing.url == s.url { return true }
+                if s.url.isEmpty && existing.name == s.name && existing.kind == s.kind { return true }
+                if s.kind != "legado" && existing.name == s.name && existing.kind == s.kind { return true }
+                return false
+            })
+            if let i = matchIndex {
                 let keepId = state.bookSources[i].id
                 let keepEnabled = state.bookSources[i].enabled
                 s.id = keepId
