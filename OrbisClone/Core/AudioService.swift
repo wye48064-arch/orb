@@ -276,23 +276,26 @@ final class AudioPlayer: ObservableObject {
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private weak var store: AppStore?
+    private var loadToken: Int = 0
 
     init() {
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] _ in
             guard let self = self else { return }
-            if self.playMode == 1 {
-                self.seek(0)
-                self.player?.play()
-                self.isPlaying = true
-            } else {
-                self.next()
-            }
+            self.handlePlaybackEnded()
         }
     }
 
     deinit {
         if let o = timeObserver { player?.removeTimeObserver(o) }
         if let e = endObserver { NotificationCenter.default.removeObserver(e) }
+    }
+
+    /// 当前实际播放时间（AVPlayer 为准，定时器 / 进度条读它）
+    var currentPlaybackTime: Double {
+        guard let p = player else { return progress }
+        let sec = CMTimeGetSeconds(p.currentTime())
+        if sec.isFinite && sec >= 0 { return sec }
+        return progress
     }
 
     func play(_ song: Song, store: AppStore) async {
@@ -310,27 +313,35 @@ final class AudioPlayer: ObservableObject {
 
     func start(_ song: Song, store: AppStore) async {
         self.store = store
+        loadToken &+= 1
+        let token = loadToken
         loading = true
         errorText = nil
         lyrics = []
         isPlaying = false
+        current = song
+        duration = max(song.duration, 0)
+        progress = 0
+        player?.pause()
         do {
             guard let src = store.state.audioSources.first(where: { $0.id == song.sourceId }) else {
                 throw NetError.message("找不到该歌曲对应的音源")
             }
             let urlString = try await AudioService.playURL(song: song, source: src)
+            guard token == loadToken else { return }
             guard let url = URL(string: urlString) else { throw NetError.message("播放地址无效") }
             setupPlayer(url: url, song: song)
-            current = song
             loading = false
             player?.play()
             isPlaying = true
             let lrc = await AudioService.lyric(song: song, source: src)
-            if !lrc.isEmpty, self.current?.id == song.id {
+            guard token == loadToken, self.current?.id == song.id else { return }
+            if !lrc.isEmpty {
                 self.lyrics = AudioService.parseLRC(lrc)
             }
             store.addRecentSong(song)
         } catch {
+            guard token == loadToken else { return }
             loading = false
             isPlaying = false
             errorText = error.localizedDescription
@@ -344,14 +355,15 @@ final class AudioPlayer: ObservableObject {
             player?.removeTimeObserver(o)
             timeObserver = nil
         }
+        player?.pause()
         let item = AVPlayerItem(url: url)
         let p = AVPlayer(playerItem: item)
         p.automaticallyWaitsToMinimizeStalling = true
         player = p
         duration = song.duration > 0 ? song.duration : 0
         progress = 0
-        timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] t in
-            guard let self = self else { return }
+        timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.2, preferredTimescale: 600), queue: .main) { [weak self, weak p] t in
+            guard let self = self, let p = p, self.player === p else { return }
             let sec = CMTimeGetSeconds(t)
             if sec.isFinite && sec >= 0 { self.progress = sec }
             if let it = p.currentItem {
@@ -377,33 +389,119 @@ final class AudioPlayer: ObservableObject {
         }
     }
 
-    func seek(_ t: Double) {
-        let time = CMTime(seconds: max(0, t), preferredTimescale: 600)
-        player?.seek(to: time)
-        progress = max(0, t)
+    func seek(_ t: Double, resume: Bool? = nil) {
+        let upper = duration > 0 ? duration : max(0, t)
+        let target = min(max(0, t), upper)
+        progress = target
+        guard let p = player else { return }
+        let shouldResume = resume ?? isPlaying
+        let token = loadToken
+        let time = CMTime(seconds: target, preferredTimescale: 600)
+        p.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self = self, self.loadToken == token, self.player === p else { return }
+                if shouldResume && self.isPlaying {
+                    p.play()
+                }
+            }
+        }
     }
 
     func toggleMode() {
         playMode = (playMode + 1) % 3
     }
 
-    func next() {
-        guard !queue.isEmpty else { return }
-        if playMode == 2 {
-            queueIndex = Int.random(in: 0..<queue.count)
-        } else {
-            queueIndex = (queueIndex + 1) % queue.count
-        }
+    /// 从播放列表点选某一首（带边界保护）
+    func playQueueItem(at index: Int) {
+        guard !queue.isEmpty, queue.indices.contains(index) else { return }
         guard let st = store else { return }
-        let song = queue[queueIndex]
+        queueIndex = index
+        let song = queue[index]
         Task { await self.start(song, store: st) }
     }
 
+    func next() {
+        guard !queue.isEmpty else {
+            restartCurrent()
+            return
+        }
+        let count = queue.count
+        let idx = min(max(queueIndex, 0), count - 1)
+        if playMode == 2 {
+            guard count > 1 else {
+                restartCurrent()
+                return
+            }
+            var target = Int.random(in: 0..<count)
+            if target == idx { target = (target + 1) % count }
+            switchToQueueItem(at: target)
+        } else {
+            let target = idx + 1
+            if target < count {
+                switchToQueueItem(at: target)
+            } else {
+                // 已是最后一首：不越界，重播本曲
+                restartCurrent()
+            }
+        }
+    }
+
     func prev() {
-        guard !queue.isEmpty else { return }
-        queueIndex = (queueIndex - 1 + queue.count) % queue.count
+        guard !queue.isEmpty else {
+            restartCurrent()
+            return
+        }
+        let count = queue.count
+        let idx = min(max(queueIndex, 0), count - 1)
+        let target = idx - 1
+        if target >= 0 {
+            switchToQueueItem(at: target)
+        } else {
+            // 已是第一首：不越界，重播本曲
+            restartCurrent()
+        }
+    }
+
+    private func switchToQueueItem(at index: Int) {
+        guard !queue.isEmpty, queue.indices.contains(index) else { return }
         guard let st = store else { return }
-        let song = queue[queueIndex]
+        queueIndex = index
+        let song = queue[index]
         Task { await self.start(song, store: st) }
+    }
+
+    private func restartCurrent() {
+        guard current != nil, player != nil else { return }
+        progress = 0
+        seek(0, resume: isPlaying)
+    }
+
+    private func handlePlaybackEnded() {
+        if playMode == 1 {
+            isPlaying = true
+            seek(0, resume: true)
+            return
+        }
+        guard !queue.isEmpty else {
+            isPlaying = false
+            return
+        }
+        let count = queue.count
+        let idx = min(max(queueIndex, 0), count - 1)
+        if playMode == 2 {
+            if count > 1 {
+                next()
+            } else {
+                isPlaying = true
+                seek(0, resume: true)
+            }
+        } else if idx + 1 < count {
+            switchToQueueItem(at: idx + 1)
+        } else {
+            // 顺序播放到队列末尾：停止，不越界
+            isPlaying = false
+            player?.pause()
+            progress = duration
+        }
     }
 }
