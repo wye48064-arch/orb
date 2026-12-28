@@ -446,11 +446,6 @@ final class AudioPlayer: ObservableObject {
         default:
             break
         }
-        let engineDuration = engine.duration
-        if engineDuration.isFinite && engineDuration > 0 && abs(engineDuration - duration) > 0.2 {
-            duration = engineDuration
-            refreshNowPlayingInfo()
-        }
         let raw = engine.progress
         var t = raw.isFinite && raw >= 0 ? raw : 0
         if let hold = pendingSeekTarget {
@@ -459,6 +454,14 @@ final class AudioPlayer: ObservableObject {
             } else {
                 pendingSeekTarget = nil
             }
+        }
+        // 引擎在「估算时长比实际进度短」时会把 duration 报成当前进度（每 0.25 秒都在涨）。
+        // 这里只接受真正大于进度（真实时长）且变化明显的新时长：否则每 tick 写一次 @Published duration，
+        // 会让所有监听 player 的视图（迷你播放条 / 列表 / TabView）每 0.25 秒整页重绘，封面跟着闪。
+        let engineDuration = engine.duration
+        if engineDuration.isFinite, engineDuration > 0, engineDuration > t + 1.0, abs(engineDuration - duration) > 0.5 {
+            duration = engineDuration
+            refreshNowPlayingInfo()
         }
         if state == .playing && t > 1 {
             failureStreak = 0

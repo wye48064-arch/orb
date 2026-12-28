@@ -463,12 +463,12 @@ struct MiniPlayerAccessory: View {
 }
 
 /// 迷你播放器封面：只依赖 URL，歌曲未切换时 Equatable 直接跳过重绘；
-/// 图片来自全局 NSCache，进度定时器更新不会触发本视图刷新。
+/// AudioCover 同步读全局 NSCache 并保留上一张封面直到新图就绪，换歌 / 重绘都不闪。
 private struct MiniPlayerCover: View, Equatable {
     let url: String
 
     var body: some View {
-        Poster(url: url, corner: 8)
+        AudioCover(url: url, corner: 8)
             .frame(width: 36, height: 36)
     }
 }

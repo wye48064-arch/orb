@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct AudioLibraryView: View {
     @EnvironmentObject var store: AppStore
@@ -14,21 +15,25 @@ struct AudioLibraryView: View {
     @State private var selectedAudioSourceId = ""
     @State private var searchTask: Task<Void, Never>?
     @State private var searchRequestId = UUID()
-    /// 歌曲列表首次展示时的顺序快照：点播只高亮当前行，不因「最近播放」置顶而重排
-    @State private var stableRecentIds: [String] = []
+    /// 歌曲列表顺序快照：进页面时按当时的「最近播放」顺序钉住。之后点播只高亮当前行：
+    /// 即使 recentSongs 因为「最近播放置顶」发生变化也不重排（新出现的歌追加到末尾，被移除的歌从快照剔除）
+    @State private var pinnedRecentIds: [String] = []
+    @State private var pinnedAlbumOrder: [String] = []
+    @State private var didPinRecentOrder = false
 
     private var orderedRecentSongs: [Song] {
         let recent = store.state.recentSongs
-        guard !stableRecentIds.isEmpty else { return recent }
+        guard didPinRecentOrder else { return recent }
         var byId: [String: Song] = [:]
         for song in recent { byId[song.id] = song }
         var out: [Song] = []
         var seen = Set<String>()
-        for id in stableRecentIds {
+        for id in pinnedRecentIds {
             if let song = byId[id], seen.insert(id).inserted {
                 out.append(song)
             }
         }
+        // 兜底：快照里没有但 recentSongs 里有的（极端情况 onChange 漏掉）追加在末尾
         for song in recent where seen.insert(song.id).inserted {
             out.append(song)
         }
@@ -104,15 +109,47 @@ struct AudioLibraryView: View {
                     .environment(\.orbis, pal)
             }
             .onAppear {
-                if stableRecentIds.isEmpty {
-                    stableRecentIds = store.state.recentSongs.map { $0.id }
-                }
+                pinRecentOrderIfNeeded()
+            }
+            .onChange(of: store.state.recentSongs) { newValue in
+                syncPinnedRecentOrder(with: newValue)
             }
             .onDisappear {
                 searchTask?.cancel()
                 searchTask = nil
             }
         }
+    }
+
+    /// 进页面时钉住当前顺序（只钉一次：之后播放置顶不会改变「歌曲」和「专辑」列表顺序）
+    private func pinRecentOrderIfNeeded() {
+        guard !didPinRecentOrder else { return }
+        didPinRecentOrder = true
+        pinnedRecentIds = store.state.recentSongs.map { $0.id }
+        pinnedAlbumOrder = rawAlbumGroups.map { $0.id }
+    }
+
+    /// recentSongs 变化时只做「增量同步」：新歌 / 新专辑追加到列表末尾，消失的移除，已有相对顺序不动
+    private func syncPinnedRecentOrder(with songs: [Song]) {
+        guard didPinRecentOrder else { return }
+        let alive = songs.map { $0.id }
+        let aliveSet = Set(alive)
+        let known = Set(pinnedRecentIds)
+        let additions = alive.filter { !known.contains($0) }
+        if !additions.isEmpty {
+            pinnedRecentIds.append(contentsOf: additions)
+        }
+        pinnedRecentIds.removeAll { !aliveSet.contains($0) }
+
+        // 专辑格同理：点播让 recentSongs 置顶重排时，专辑格不跟着跳
+        let albumKeys = rawAlbumGroups.map { $0.id }
+        let albumAlive = Set(albumKeys)
+        let albumKnown = Set(pinnedAlbumOrder)
+        let albumAdditions = albumKeys.filter { !albumKnown.contains($0) }
+        if !albumAdditions.isEmpty {
+            pinnedAlbumOrder.append(contentsOf: albumAdditions)
+        }
+        pinnedAlbumOrder.removeAll { !albumAlive.contains($0) }
     }
 
     // MARK: 左上角音源胶囊菜单
@@ -185,7 +222,27 @@ struct AudioLibraryView: View {
 
     // MARK: 专辑
 
+    /// 钉住顺序后的专辑列表：点播置顶 recentSongs 不会让专辑格重排；新专辑追加到末尾
     private var albumGroups: [AlbumGroup] {
+        let groups = rawAlbumGroups
+        guard didPinRecentOrder, !pinnedAlbumOrder.isEmpty else { return groups }
+        var byKey: [String: AlbumGroup] = [:]
+        for g in groups { byKey[g.id] = g }
+        var out: [AlbumGroup] = []
+        var seenKey = Set<String>()
+        for key in pinnedAlbumOrder {
+            if let g = byKey[key], seenKey.insert(key).inserted {
+                out.append(g)
+            }
+        }
+        for g in groups where seenKey.insert(g.id).inserted {
+            out.append(g)
+        }
+        return out
+    }
+
+    /// 按「最近播放 + 收藏」池子实时分组出的专辑（顺序随 recentSongs 变化）
+    private var rawAlbumGroups: [AlbumGroup] {
         let pool = store.state.recentSongs + store.state.favorites
         var seen = Set<String>()
         var groups: [AlbumGroup] = []
@@ -231,7 +288,7 @@ struct AudioLibraryView: View {
                 ForEach(albums) { album in
                     Button(action: { play(album.songs, at: 0) }) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Poster(url: album.cover, corner: 6)
+                            AudioCover(url: album.cover, corner: 6)
                                 .aspectRatio(1, contentMode: .fit)
                                 .shadow(color: Color.black.opacity(pal.isDark ? 0.5 : 0.16), radius: 4, x: 0, y: 2)
                             Text(album.title)
@@ -354,6 +411,104 @@ private struct AlbumGroup: Identifiable {
     let songs: [Song]
 }
 
+// MARK: - 音频封面（带缓存、换图不闪）
+
+/// 音频封面加载器（歌曲行 / 专辑格 / 迷你播放条共用）：
+/// 1. 同步命中内存缓存（ImageMemoryCache），视图重建时首帧就有图，不经过占位图；
+/// 2. 换封面时保留上一张图，直到新图下载解码完成才替换，不出现「占位图闪一下」；
+/// 3. 同一 URL 不重复下载；空 / 非法 / 加载失败落到占位，不显示错图。
+final class AudioCoverLoader: ObservableObject {
+    @Published private(set) var image: UIImage?
+    private var displayedURL: String = ""
+    private var task: Task<Void, Never>?
+
+    init(url: String) {
+        if let cached = ImageMemoryCache.shared.image(for: url) {
+            image = cached
+            displayedURL = url
+        }
+    }
+
+    @MainActor
+    func load(_ url: String) {
+        let key = url
+        guard key != displayedURL else { return }
+        displayedURL = key
+        task?.cancel()
+        task = nil
+        guard !key.isEmpty else {
+            image = nil
+            return
+        }
+        if let cached = ImageMemoryCache.shared.image(for: key) {
+            image = cached
+            return
+        }
+        guard let link = URL(string: key),
+              let scheme = link.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            image = nil
+            return
+        }
+        task = Task { @MainActor [weak self] in
+            var img: UIImage?
+            if let (data, _) = try? await URLSession.shared.data(from: link) {
+                img = UIImage(data: data)
+            }
+            guard let self = self, !Task.isCancelled, self.displayedURL == key else { return }
+            if let img = img {
+                ImageMemoryCache.shared.store(img, for: key)
+                self.image = img
+            } else {
+                // 新封面确实下载失败：回落占位，宁可没有图也不留着上一首的封面
+                self.image = nil
+            }
+        }
+    }
+
+    deinit {
+        task?.cancel()
+    }
+}
+
+/// 音频封面视图：内置缓存 + 换图不闪
+struct AudioCover: View {
+    let url: String
+    var corner: CGFloat = 6
+    @StateObject private var loader: AudioCoverLoader
+
+    init(url: String, corner: CGFloat = 6) {
+        self.url = url
+        self.corner = corner
+        _loader = StateObject(wrappedValue: AudioCoverLoader(url: url))
+    }
+
+    var body: some View {
+        Color.clear
+            .overlay {
+                if let img = loader.image {
+                    Image(uiImage: img)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                } else {
+                    placeholder
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+            .task(id: url) {
+                await loader.load(url)
+            }
+    }
+
+    private var placeholder: some View {
+        ZStack {
+            Color(.systemGray5)
+            Image(systemName: "photo")
+                .font(.system(size: 20))
+                .foregroundColor(.secondary.opacity(0.45))
+        }
+    }
+}
+
 // MARK: - 歌曲行（Apple Music 风格）
 
 struct SongRow: View {
@@ -368,7 +523,7 @@ struct SongRow: View {
         HStack(spacing: 12) {
             Button(action: onTap) {
                 HStack(spacing: 12) {
-                    Poster(url: song.cover, corner: 6)
+                    AudioCover(url: song.cover, corner: 6)
                         .frame(width: 48, height: 48)
 
                     VStack(alignment: .leading, spacing: 2) {
