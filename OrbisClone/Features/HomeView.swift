@@ -25,6 +25,8 @@ struct HomeView: View {
     @State private var showNow = false
     @State private var showSettings = false
     @State private var didRestoreTab = false
+    /// 播放页 zoom 转场命名空间（iOS 18+）：迷你播放条 → 全屏播放页
+    @Namespace private var nowPlayingSpace
 
     private var pal: OrbisPalette {
         OrbisTheme.palette(theme: store.state.theme, accentHex: store.state.accentHex, monet: store.state.monet)
@@ -68,15 +70,14 @@ struct HomeView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: store.toast)
-        // 正在播放：系统 sheet + 大尺寸 detent，下拉手势与系统 grabber 均由系统提供
-        .sheet(isPresented: $showNow) {
+        // 正在播放：照 Coda 播放页的呈现方式，整屏 fullScreenCover 覆盖（含状态栏区域），
+        // 背景色透明让播放页自己的流动背景一路铺到顶；iOS 18+ 走系统 zoom 转场（迷你播放条 → 全屏）。
+        .fullScreenCover(isPresented: $showNow) {
             NowPlayingView()
                 .environmentObject(store)
                 .environmentObject(player)
                 .environment(\.orbis, pal)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-                .orbisClearSheetBackground()
+                .modifier(NowPlayingCoverChrome(namespace: nowPlayingSpace))
         }
         .sheet(isPresented: $showSettings) {
             SettingsView()
@@ -126,11 +127,13 @@ struct HomeView: View {
             // 底部迷你播放条作为系统 TabView 的 bottom accessory，跟随原生底栏一起收起 / 展开
             tabs.tabViewBottomAccessory(isEnabled: showsMiniPlayer) {
                 MiniPlayerAccessory(showNow: $showNow)
+                    .modifier(NowPlayingZoomSource(namespace: nowPlayingSpace))
             }
         } else {
             tabs.tabViewBottomAccessory {
                 if showsMiniPlayer {
                     MiniPlayerAccessory(showNow: $showNow)
+                        .modifier(NowPlayingZoomSource(namespace: nowPlayingSpace))
                 }
             }
         }
@@ -467,5 +470,45 @@ private struct MiniPlayerCover: View, Equatable {
     var body: some View {
         Poster(url: url, corner: 8)
             .frame(width: 36, height: 36)
+    }
+}
+
+// MARK: - 播放页全屏呈现（照 Coda：透明背景 + iOS 18 zoom 转场，整屏覆盖含状态栏）
+
+private enum OrbisNowPlayingTransition {
+    static let surfaceID = "orbis.nowplaying.surface"
+}
+
+/// 加在 fullScreenCover 的内容上：透明展示背景（让播放页自己的流动背景铺满整屏，不留系统底色）
+/// + iOS 18+ 系统 zoom 转场（从迷你播放条放大到全屏，自带交互式下拉关闭）
+private struct NowPlayingCoverChrome: ViewModifier {
+    let namespace: Namespace.ID
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .presentationBackground(Color.clear)
+                .navigationTransition(.zoom(sourceID: OrbisNowPlayingTransition.surfaceID, in: namespace))
+        } else if #available(iOS 16.4, *) {
+            content.presentationBackground(Color.clear)
+        } else {
+            content
+        }
+    }
+}
+
+/// 加在迷你播放条上：iOS 18+ 作为 zoom 转场的源视图（Coda `nowPlayingTransitionSource` 同款；
+/// iOS 26 上不裁剪，避免把底栏配件的玻璃边缘/投影切掉）
+private struct NowPlayingZoomSource: ViewModifier {
+    let namespace: Namespace.ID
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.matchedTransitionSource(id: OrbisNowPlayingTransition.surfaceID, in: namespace)
+        } else {
+            content
+        }
     }
 }
