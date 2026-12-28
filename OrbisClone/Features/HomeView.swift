@@ -130,7 +130,7 @@ struct HomeView: View {
     /// 底部栏占位高度（悬浮玻璃 Tab 栏约 56pt，迷你播放条约 64pt，另留一点余量）
     private var bottomBarHeight: CGFloat {
         if tabBarCollapsed { return 58 }
-        let mini = (player.current != nil && !store.state.hideMiniPlayer) ? 66 : 0
+        let mini: CGFloat = (player.current != nil && !store.state.hideMiniPlayer) ? 66 : 0
         return 62 + mini
     }
 
