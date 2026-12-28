@@ -59,21 +59,21 @@ struct HomeView: View {
                 if player.current != nil && !store.state.hideMiniPlayer && !tabBarCollapsed {
                     MiniPlayerBar(showNow: $showNow)
                 }
-                if tabBarCollapsed {
-                    CollapsedTabBar(title: currentTabTitle, icon: currentTabIcon) {
-                        if store.state.hapticsEnabled { Haptics.tap() }
-                        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
-                            tabBarCollapsed = false
+                OrbisTabBar(
+                    tab: $tab,
+                    collapsed: tabBarCollapsed,
+                    showLabels: store.state.tabBarShowLabels,
+                    useGlass: store.state.tabBarGlass,
+                    onSearch: {
+                        if tabBarCollapsed {
+                            withAnimation(Self.barSpring) { tabBarCollapsed = false }
                         }
+                        showGlobalSearch = true
+                    },
+                    onExpand: {
+                        withAnimation(Self.barSpring) { tabBarCollapsed = false }
                     }
-                } else {
-                    OrbisTabBar(
-                        tab: $tab,
-                        showLabels: store.state.tabBarShowLabels,
-                        useGlass: store.state.tabBarGlass,
-                        onSearch: { showGlobalSearch = true }
-                    )
-                }
+                )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -100,14 +100,14 @@ struct HomeView: View {
                 store.state.lastTab = newValue
             }
             if tabBarCollapsed {
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                withAnimation(Self.barSpring) {
                     tabBarCollapsed = false
                 }
             }
         }
         .onChange(of: store.state.tabBarAutoCollapse) { enabled in
             if !enabled && tabBarCollapsed {
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                withAnimation(Self.barSpring) {
                     tabBarCollapsed = false
                 }
             }
@@ -126,19 +126,9 @@ struct HomeView: View {
         }
     }
 
-    private var currentTabIndex: Int {
-        min(max(tab, 0), OrbisTabs.items.count - 1)
-    }
+    private static let barSpring = Animation.spring(response: 0.44, dampingFraction: 0.80)
 
-    private var currentTabTitle: String {
-        OrbisTabs.items[currentTabIndex].title
-    }
-
-    private var currentTabIcon: String {
-        OrbisTabs.items[currentTabIndex].icon
-    }
-
-    /// 底部栏占位高度（iOS 26 悬浮玻璃 Tab 栏约 62pt + 迷你播放条约 64pt，另留安全余量）
+    /// 底部栏占位高度（iOS 26 悬浮玻璃 Tab 栏约 60pt + 迷你播放条约 64pt，另留安全余量）
     private var bottomBarHeight: CGFloat {
         if tabBarCollapsed { return 64 }
         let mini: CGFloat = (player.current != nil && !store.state.hideMiniPlayer) ? 68 : 0
@@ -147,16 +137,17 @@ struct HomeView: View {
 
     private func handleContentDrag(_ translation: CGSize) {
         guard store.state.tabBarAutoCollapse else { return }
-        guard abs(translation.height) > abs(translation.width) else { return }
-        if translation.height < -28 {
+        // 只响应明确的纵向滚动，避免横向滑卡片 / 轮播时误触发
+        guard abs(translation.height) > abs(translation.width) * 1.25 else { return }
+        if translation.height < -24 {
             if !tabBarCollapsed {
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                withAnimation(Self.barSpring) {
                     tabBarCollapsed = true
                 }
             }
-        } else if translation.height > 20 {
+        } else if translation.height > 18 {
             if tabBarCollapsed {
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                withAnimation(Self.barSpring) {
                     tabBarCollapsed = false
                 }
             }
@@ -184,91 +175,183 @@ struct ToastView: View {
 /// 底部悬浮标签栏（参考 iOS 26 原生 Tab Bar / WeBox 设计）：
 /// 左侧是胶囊形玻璃标签组（图标在上、文字在下），选中项为冰川蓝液态玻璃胶囊；
 /// 右侧是独立的玻璃搜索圆钮。整体悬浮于内容之上，遵循底部安全区，高度 ≥ 44pt 触控区。
+///
+/// 收起行为对齐 iOS 26 原生 Tab Bar 的 minimize：按 `collapsed` 从右往左缩成只保留
+/// 第一个标签「首页」，右侧搜索圆钮仍在原位；点按「首页」或搜索即可恢复。
+/// 长按标签栏后左右滑动，蓝色液态玻璃镜片会跟手流动，并放大经过的标签图标。
 struct OrbisTabBar: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.orbis) private var pal
     @Binding var tab: Int
+    var collapsed: Bool = false
     var showLabels: Bool = true
     var useGlass: Bool = true
     var onSearch: () -> Void = {}
+    var onExpand: () -> Void = {}
     @Namespace private var glassNS
 
+    @State private var lensActive = false
+    @State private var lensX: CGFloat = 0
+    @State private var lensIndex = 0
+
     private var items: [(title: String, icon: String)] { OrbisTabs.items }
+    private let barHeight: CGFloat = 56
+    private let searchSize: CGFloat = 56
+    private let barGap: CGFloat = 10
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            if useGlass {
-                pillContent
-                    .frame(maxWidth: .infinity)
-                    .liquidGlassCapsule(tint: pal.isDark ? Color.black.opacity(0.18) : nil, fillOpacity: 0.44, depth: 0.8)
-            } else {
-                pillContent
-                    .frame(maxWidth: .infinity)
-                    .background {
-                        Capsule(style: .continuous)
-                            .fill(pal.card.opacity(pal.isDark ? 0.94 : 0.96))
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(pal.line, lineWidth: 0.8)
-                            )
-                    }
+        GeometryReader { geo in
+            let fullW = max(geo.size.width, 0)
+            let expandedW = max(120, fullW - searchSize - barGap)
+            let tabW = expandedW / CGFloat(max(items.count, 1))
+            let pillW = collapsed ? tabW : expandedW
+            HStack(spacing: 0) {
+                pill(tabW: tabW, expandedW: expandedW, width: pillW)
+                Spacer(minLength: 0)
+                searchButton
             }
-
-            Button(action: {
-                if store.state.hapticsEnabled { Haptics.tap() }
-                onSearch()
-            }) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundColor(pal.ink)
-                    .frame(width: 56, height: 56)
-                    .liquidGlassCircle(
-                        tint: useGlass && pal.isDark ? Color.black.opacity(0.18) : nil,
-                        fillOpacity: 0.46,
-                        depth: 0.8,
-                        interactive: true
-                    )
-                    .frame(width: 56, height: 56)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("全局搜索")
+            .frame(width: fullW, height: barHeight, alignment: .leading)
+            .animation(.spring(response: 0.44, dampingFraction: 0.80), value: collapsed)
         }
+        .frame(height: barHeight)
         .padding(.horizontal, 16)
         .padding(.bottom, 4)
+        .onChange(of: collapsed) { newValue in
+            if newValue { lensActive = false }
+        }
     }
 
-    private var pillContent: some View {
-        HStack(spacing: 0) {
-            ForEach(0..<items.count, id: \.self) { i in
-                let selected = tab == i
-                Button(action: { select(i) }) {
-                    ZStack {
-                        if selected {
-                            selectedPill
-                        }
-                        VStack(spacing: 3) {
-                            Image(systemName: items[i].icon)
-                                .font(.system(size: 18, weight: .semibold))
-                                .frame(height: 22)
-                            if showLabels {
-                                Text(items[i].title)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                            }
-                        }
-                        .foregroundColor(selected ? .white : pal.ink.opacity(0.86))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 52)
-                    .contentShape(Rectangle())
+    // MARK: 标签胶囊
+
+    private func pill(tabW: CGFloat, expandedW: CGFloat, width: CGFloat) -> some View {
+        let shape = Capsule(style: .continuous)
+        // 内部固定按完整宽度排版，外层裁切到实时宽度：
+        // 收起时胶囊右边缘向左收，其余标签从右侧被裁掉并淡出，只留下「首页」。
+        let core = ZStack(alignment: .leading) {
+            if lensActive && !collapsed {
+                lensView(tabW: tabW, expandedW: expandedW)
+            }
+            HStack(spacing: 0) {
+                ForEach(0..<items.count, id: \.self) { i in
+                    tabItem(i, tabW: tabW)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(items[i].title)
-                .accessibilityAddTraits(selected ? [.isSelected] : [])
             }
         }
-        .padding(4)
+        .frame(width: expandedW, height: barHeight, alignment: .leading)
+        .frame(width: width, height: barHeight, alignment: .leading)
+        .clipShape(shape)
+        .contentShape(shape)
+
+        return pillSurface(core)
+            .frame(width: width, height: barHeight, alignment: .leading)
+            .simultaneousGesture(lensGesture(tabW: tabW, expandedW: expandedW))
+    }
+
+    @ViewBuilder
+    private func pillSurface<C: View>(_ content: C) -> some View {
+        if useGlass {
+            content.liquidGlassCapsule(
+                tint: pal.isDark ? Color.black.opacity(0.18) : nil,
+                fillOpacity: 0.44,
+                depth: 0.8,
+                interactive: false
+            )
+        } else {
+            content.background {
+                Capsule(style: .continuous)
+                    .fill(pal.card.opacity(pal.isDark ? 0.94 : 0.96))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(pal.line, lineWidth: 0.8)
+                    )
+            }
+        }
+    }
+
+    private func tabItem(_ i: Int, tabW: CGFloat) -> some View {
+        let shownSelected = !lensActive && tab == i
+        let lensHere = lensActive && lensIndex == i
+        let dimmed = collapsed && i > 0
+        let color: Color = (shownSelected || lensHere)
+            ? Color.white
+            : pal.ink.opacity(lensActive ? 0.72 : 0.86)
+        let center = (CGFloat(i) + 0.5) * tabW
+        let proximity = lensActive ? max(0, 1 - abs(center - lensX) / max(tabW, 1)) : 0
+        let iconScale = 1 + proximity * 0.20
+
+        return Button(action: { select(i) }) {
+            ZStack {
+                if shownSelected {
+                    selectedPill
+                }
+                VStack(spacing: 3) {
+                    Image(systemName: items[i].icon)
+                        .font(.system(size: 18, weight: .semibold))
+                        .frame(height: 22)
+                        .scaleEffect(iconScale)
+                    if showLabels {
+                        Text(items[i].title)
+                            .font(.system(size: 10, weight: .semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .opacity(lensHere ? 1.0 : (lensActive ? 0.86 : 1.0))
+                    }
+                }
+                .foregroundColor(color)
+                .animation(.interactiveSpring(response: 0.20, dampingFraction: 0.74), value: lensX)
+                .animation(.easeOut(duration: 0.14), value: lensIndex)
+            }
+            .frame(width: tabW, height: 52)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(dimmed ? 0 : 1)
+        .allowsHitTesting(!dimmed)
+        .animation(.easeOut(duration: 0.14), value: collapsed)
+        .accessibilityLabel(items[i].title)
+        .accessibilityAddTraits(tab == i && !collapsed ? [.isSelected] : [])
+    }
+
+    /// 长按滑动时的蓝色液态玻璃镜片：位于图标下层，跟手流动并带轻微弹性拖尾
+    private func lensView(tabW: CGFloat, expandedW: CGFloat) -> some View {
+        let w = max(40, tabW - 2)
+        let x = min(max(lensX, w / 2 + 2), max(w / 2 + 2, expandedW - w / 2 - 2))
+        return Color.clear
+            .frame(width: w, height: 50)
+            .liquidGlassCapsule(
+                tint: OrbisTheme.glassBlue.opacity(0.95),
+                fillOpacity: 0.92,
+                depth: 1.0,
+                interactive: true
+            )
+            .scaleEffect(lensActive ? 1.06 : 0.94)
+            .opacity(lensActive ? 1 : 0)
+            .position(x: x, y: barHeight / 2)
+            .animation(.interactiveSpring(response: 0.20, dampingFraction: 0.74), value: lensX)
+            .allowsHitTesting(false)
+    }
+
+    private var searchButton: some View {
+        Button(action: {
+            if store.state.hapticsEnabled { Haptics.tap() }
+            onSearch()
+        }) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundColor(pal.ink)
+                .frame(width: searchSize, height: searchSize)
+                .contentShape(Circle())
+                .liquidGlassCircle(
+                    tint: useGlass && pal.isDark ? Color.black.opacity(0.18) : nil,
+                    fillOpacity: 0.46,
+                    depth: 0.8,
+                    interactive: true
+                )
+                .frame(width: searchSize, height: searchSize)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("全局搜索")
     }
 
     /// 选中态：iOS 26 原生着色液态玻璃胶囊（参考视频里的冰川蓝玻璃），低版本用克制的蓝色半透明胶囊
@@ -285,45 +368,79 @@ struct OrbisTabBar: View {
     }
 
     private func select(_ i: Int) {
+        guard !lensActive else { return }
+        if collapsed {
+            if store.state.hapticsEnabled { Haptics.tap() }
+            withAnimation(.spring(response: 0.44, dampingFraction: 0.80)) {
+                if i == 0 { tab = 0 }
+                onExpand()
+            }
+            return
+        }
         guard tab != i else { return }
         if store.state.hapticsEnabled { Haptics.tap() }
         withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
             tab = i
         }
     }
-}
 
-/// 底栏收起后的小胶囊：显示当前标签图标与名称，点按或上滑展开
-struct CollapsedTabBar: View {
-    @Environment(\.orbis) private var pal
-    let title: String
-    let icon: String
-    let expand: () -> Void
+    // MARK: 长按滑动液态镜片
 
-    var body: some View {
-        Button(action: expand) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 15, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 12, weight: .semibold))
-                Image(systemName: "chevron.up")
-                    .font(.system(size: 9, weight: .bold))
-                    .opacity(0.6)
+    private func lensGesture(tabW: CGFloat, expandedW: CGFloat) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.16, maximumDistance: 26)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onChanged { value in
+                guard !collapsed else { return }
+                switch value {
+                case .first(true):
+                    if !lensActive { startLens(tabW: tabW) }
+                case .second(true, let drag):
+                    if !lensActive { startLens(tabW: tabW) }
+                    if let drag = drag {
+                        moveLens(to: drag.location.x, tabW: tabW, expandedW: expandedW)
+                    }
+                default:
+                    break
+                }
             }
-            .foregroundColor(.white)
-            .padding(.horizontal, 18)
-            .frame(height: 46)
-            .liquidGlassCapsule(
-                tint: OrbisTheme.glassBlue.opacity(0.82),
-                fillOpacity: 0.86,
-                depth: 0.8,
-                interactive: true
-            )
+            .onEnded { value in
+                guard lensActive else { return }
+                if case .second(true, let drag) = value, let drag = drag {
+                    moveLens(to: drag.location.x, tabW: tabW, expandedW: expandedW)
+                }
+                finishLens()
+            }
+    }
+
+    private func startLens(tabW: CGFloat) {
+        guard !collapsed else { return }
+        let idx = min(max(tab, 0), items.count - 1)
+        if store.state.hapticsEnabled { Haptics.tap() }
+        withAnimation(.spring(response: 0.26, dampingFraction: 0.72)) {
+            lensActive = true
+            lensIndex = idx
+            lensX = (CGFloat(idx) + 0.5) * tabW
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("展开标签栏，当前 \(title)")
-        .padding(.bottom, 6)
+    }
+
+    private func moveLens(to rawX: CGFloat, tabW: CGFloat, expandedW: CGFloat) {
+        let x = min(max(rawX, tabW * 0.5), max(tabW * 0.5, expandedW - tabW * 0.5))
+        let idx = min(max(Int(x / max(tabW, 1)), 0), items.count - 1)
+        if idx != lensIndex {
+            lensIndex = idx
+            if store.state.hapticsEnabled { Haptics.tap() }
+        }
+        lensX = x
+    }
+
+    private func finishLens() {
+        let target = lensIndex
+        let changed = tab != target
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
+            lensActive = false
+            if changed { tab = target }
+        }
+        if store.state.hapticsEnabled { Haptics.tap() }
     }
 }
 

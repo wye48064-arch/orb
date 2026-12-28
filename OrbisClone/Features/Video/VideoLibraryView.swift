@@ -65,6 +65,7 @@ struct VideoLibraryView: View {
     @State private var showLibrary = false
     @State private var recordsSegment = 0
     @State private var pick: VideoPick?
+    @State private var tmdbPick: VideoBrief?
     @State private var browseSource: VideoSource?
     @State private var playCtx: PlayContext?
     @State private var openingId: String?
@@ -133,25 +134,32 @@ struct VideoLibraryView: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let heroH = max(430, geo.size.height * 0.67)
-            ZStack(alignment: .top) {
-                heroBackdropLayer(width: geo.size.width, height: geo.size.height + 140)
+        ZStack(alignment: .top) {
+            GeometryReader { geo in
+                let heroH = max(430, geo.size.height * 0.67)
+                ZStack(alignment: .top) {
+                    heroBackdropLayer(width: geo.size.width, height: geo.size.height + 140)
 
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: 0) {
-                        heroSection(height: heroH)
-                        belowHeroContent
+                    ScrollView(showsIndicators: false) {
+                        VStack(spacing: 0) {
+                            heroSection(height: heroH)
+                            belowHeroContent
+                        }
                     }
+                    .ignoresSafeArea(edges: .top)
                 }
-                .ignoresSafeArea(edges: .top)
+                .frame(width: geo.size.width, height: geo.size.height)
+            }
 
-                topControls
+            // 顶栏与菜单放在内容 GeometryReader 之外的最上层，避免触摸被轮播 TabView 抢走
+            topControls
+                .frame(maxWidth: .infinity, alignment: .top)
+                .zIndex(20)
 
-                if showSourceMenu {
-                    sourceMenuOverlay
-                        .transition(.opacity)
-                }
+            if showSourceMenu {
+                sourceMenuOverlay
+                    .zIndex(30)
+                    .transition(.opacity)
             }
         }
         .sheet(isPresented: $showSearch) {
@@ -176,6 +184,11 @@ struct VideoLibraryView: View {
         }
         .sheet(item: $pick) { p in
             VideoDetailView(source: p.source, brief: p.brief)
+                .environmentObject(store)
+                .environment(\.orbis, pal)
+        }
+        .fullScreenCover(item: $tmdbPick) { b in
+            TMDBPlayView(brief: b)
                 .environmentObject(store)
                 .environment(\.orbis, pal)
         }
@@ -216,22 +229,26 @@ struct VideoLibraryView: View {
 
     private func heroBackdropLayer(width: CGFloat, height: CGFloat) -> some View {
         ZStack {
-            Color(hex: "07090e")
+            Color(hex: "080a10")
             if !heroBackdropURL.isEmpty {
                 RemoteImage(url: heroBackdropURL)
                     .frame(width: width, height: height)
                     .clipped()
-                    .scaleEffect(1.22)
-                    .blur(radius: 52)
-                    .opacity(0.66)
+                    .scaleEffect(1.34)
+                    .blur(radius: 46)
+                    .saturation(1.15)
+                    .opacity(0.96)
                     .animation(.easeInOut(duration: 0.55), value: heroBackdropURL)
             }
+            // 与 Hero 使用同一张主视觉的模糊延展：中段保持海报原色与柔光，越往下越沉，
+            // 让下方「继续观看」像 WeBox 一样从同一画面里自然浮现，而不是硬切到纯黑。
             LinearGradient(
                 stops: [
-                    .init(color: Color(hex: "07090e").opacity(0.40), location: 0.0),
-                    .init(color: Color(hex: "080a10").opacity(0.52), location: 0.48),
-                    .init(color: Color(hex: "080a10").opacity(0.90), location: 0.76),
-                    .init(color: Color(hex: "080a10"), location: 1.0)
+                    .init(color: Color.black.opacity(0.26), location: 0.0),
+                    .init(color: Color(hex: "0a0c12").opacity(0.08), location: 0.30),
+                    .init(color: Color(hex: "0a0c12").opacity(0.34), location: 0.58),
+                    .init(color: Color(hex: "090b11").opacity(0.70), location: 0.82),
+                    .init(color: Color(hex: "080a10").opacity(0.94), location: 1.0)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -265,53 +282,67 @@ struct VideoLibraryView: View {
                 }
                 .padding(.horizontal, 13)
                 .frame(height: 38)
+                .contentShape(Capsule(style: .continuous))
                 .liquidGlassCapsule(
                     tint: Color.white.opacity(0.08),
                     fillOpacity: 0.36,
                     depth: 0.7,
                     interactive: true
                 )
+                .frame(height: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("切换数据源，当前 \(currentSourceName)")
 
             Spacer(minLength: 6)
 
-            Button(action: { showLibrary = true }) {
+            Button(action: {
+                if store.state.hapticsEnabled { Haptics.tap() }
+                showLibrary = true
+            }) {
                 Image(systemName: "square.grid.2x2")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(.white)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Circle())
                     .liquidGlassCircle(
                         tint: Color.white.opacity(0.06),
                         fillOpacity: 0.34,
                         depth: 0.7,
                         interactive: true
                     )
+                    .frame(width: 40, height: 40)
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("资源库")
 
             Button(action: {
+                if store.state.hapticsEnabled { Haptics.tap() }
                 recordsSegment = 2
                 showRecords = true
             }) {
                 Image(systemName: "heart")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(.white)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Circle())
                     .liquidGlassCircle(
                         tint: Color.white.opacity(0.06),
                         fillOpacity: 0.34,
                         depth: 0.7,
                         interactive: true
                     )
+                    .frame(width: 40, height: 40)
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("我的收藏")
         }
         .padding(.horizontal, 16)
         .padding(.top, 4)
+        .frame(maxWidth: .infinity)
     }
 
     // MARK: 左上角数据源菜单（参考 WeBox：刷新首页 / 媒体管理 / 切换线路 / 片源列表 / 片源管理）
@@ -404,6 +435,7 @@ struct VideoLibraryView: View {
             .padding(.horizontal, 16)
             .padding(.top, 50)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func menuRow(icon: String, title: String, action: @escaping () -> Void) -> some View {
@@ -517,7 +549,7 @@ struct VideoLibraryView: View {
             recommendSection
         }
         .padding(.horizontal, 16)
-        .padding(.top, 14)
+        .padding(.top, 10)
         .padding(.bottom, 132)
     }
 
@@ -771,31 +803,19 @@ struct VideoLibraryView: View {
 
     // MARK: 交互
 
-    /// 统一入口：CMS 影片直接进详情；TMDB 条目自动在已启用的影视源中按片名匹配可播放资源
+    /// 统一入口：TMDB 条目立即打开「播放资源页」，页内并行聚合已启用片源，零等待；
+    /// CMS 条目直接进详情页。
     private func openBrief(_ b: VideoBrief) {
         if b.sourceId == TMDBService.sourceId {
-            guard openingId == nil else { return }
-            guard !enabledSources.isEmpty else {
-                store.showToast("TMDB 负责影片发现；请先在左上角切换到影视源，或在资源库→片源管理中启用片源")
-                return
-            }
             if store.state.hapticsEnabled { Haptics.tap() }
-            openingId = b.id
-            Task {
-                let hits = await VideoService.searchAll(sources: enabledSources, key: b.title)
-                openingId = nil
-                if let first = hits.first, let src = store.state.videoSources.first(where: { $0.id == first.sourceId }) {
-                    pick = VideoPick(source: src, brief: first)
-                } else {
-                    store.showToast("当前影视源未找到《\(b.title)》，可在左上角切换其他片源")
-                }
-            }
+            tmdbPick = b
             return
         }
         guard let src = store.state.videoSources.first(where: { $0.id == b.sourceId }) else {
             store.showToast("该片源已删除")
             return
         }
+        if store.state.hapticsEnabled { Haptics.tap() }
         pick = VideoPick(source: src, brief: b)
     }
 
@@ -834,17 +854,34 @@ struct VideoHeroSlide: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .bottom) {
+                // 主视觉底部渐隐到透明，让下方的同一张图模糊背景自然透出来，消除 Hero 与内容区的硬边
                 RemoteImage(url: artURL)
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .white, location: 0.0),
+                                .init(color: .white, location: 0.66),
+                                .init(color: .white.opacity(0.88), location: 0.80),
+                                .init(color: .white.opacity(0.44), location: 0.92),
+                                .init(color: .white.opacity(0.0), location: 1.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
 
+                // 顶部压暗保证状态栏/顶栏清晰；底部压暗只在文字区达到峰值，最后 8% 渐隐回透明与背景衔接
                 LinearGradient(
                     stops: [
-                        .init(color: Color.black.opacity(0.42), location: 0.0),
-                        .init(color: Color.black.opacity(0.04), location: 0.24),
-                        .init(color: Color.black.opacity(0.12), location: 0.50),
-                        .init(color: Color(hex: "080a10").opacity(0.72), location: 0.78),
-                        .init(color: Color(hex: "080a10").opacity(0.98), location: 1.0)
+                        .init(color: Color.black.opacity(0.34), location: 0.0),
+                        .init(color: Color.black.opacity(0.03), location: 0.20),
+                        .init(color: Color.clear, location: 0.44),
+                        .init(color: Color(hex: "090b12").opacity(0.10), location: 0.64),
+                        .init(color: Color(hex: "090b12").opacity(0.40), location: 0.82),
+                        .init(color: Color(hex: "090b12").opacity(0.46), location: 0.92),
+                        .init(color: Color(hex: "090b12").opacity(0.0), location: 1.0)
                     ],
                     startPoint: .top,
                     endPoint: .bottom
@@ -940,6 +977,788 @@ struct VideoHeroDots: View {
                 }
             }
             .frame(maxWidth: .infinity)
+        }
+    }
+}
+
+// MARK: - TMDB 播放资源页（参考 WeBox 播放页：全出血主视觉 + 大标题/评分/元数据 + 白色主播放按钮 + 线路/资源卡片）
+
+struct TMDBPlayView: View {
+    let brief: VideoBrief
+
+    @EnvironmentObject var store: AppStore
+    @Environment(\.orbis) private var pal
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var resultsBySource: [String: [VideoBrief]] = [:]
+    @State private var loadingIds: Set<String> = []
+    @State private var selectedFilter = "__all__"
+    @State private var detailPick: VideoPick?
+    @State private var showSources = false
+    @State private var requestId = UUID()
+    @State private var started = false
+
+    private var enabledSources: [VideoSource] {
+        store.state.videoSources.filter { $0.enabled }
+    }
+
+    private var artURL: String {
+        if !brief.backdrop.isEmpty { return brief.backdrop }
+        if !brief.poster.isEmpty { return brief.poster }
+        return ""
+    }
+
+    private var hasScore: Bool {
+        !brief.score.isEmpty && brief.score != "0.0" && brief.score != "0"
+    }
+
+    private var totalHits: Int {
+        resultsBySource.values.reduce(0) { $0 + $1.count }
+    }
+
+    private var isLoadingAny: Bool { !loadingIds.isEmpty }
+    private var allDone: Bool { !enabledSources.isEmpty && loadingIds.isEmpty }
+
+    private var metaLine: String {
+        var parts: [String] = []
+        if !brief.year.isEmpty { parts.append(brief.year) }
+        if !brief.area.isEmpty { parts.append(brief.area) }
+        parts.append("TMDB")
+        return parts.joined(separator: " · ")
+    }
+
+    /// 按已启用片源顺序取第一个匹配结果，供大号「播放」按钮一键进入线路/选集页
+    private var topHit: VideoPick? {
+        for s in enabledSources {
+            if let first = resultsBySource[s.id]?.first {
+                return VideoPick(source: s, brief: first)
+            }
+        }
+        return nil
+    }
+
+    private var visibleSources: [VideoSource] {
+        if selectedFilter == "__all__" { return enabledSources }
+        return enabledSources.filter { $0.id == selectedFilter }
+    }
+
+    private var zeroSources: [VideoSource] {
+        enabledSources.filter { s in
+            !loadingIds.contains(s.id) && (resultsBySource[s.id]?.isEmpty ?? false)
+        }
+    }
+
+    private var statusText: String {
+        if enabledSources.isEmpty { return "未启用影视源" }
+        if isLoadingAny {
+            if totalHits > 0 { return "已找到 \(totalHits) 个，仍在搜索…" }
+            return "正在搜索 \(loadingIds.count) 个片源…"
+        }
+        return totalHits > 0 ? "已匹配 \(totalHits) 个可播放资源" : "未找到可播放资源"
+    }
+
+    private var primaryTitle: String {
+        if topHit != nil { return "播放" }
+        if enabledSources.isEmpty { return "启用影视源" }
+        if isLoadingAny { return "正在匹配资源…" }
+        return "重新匹配"
+    }
+
+    private var primaryDisabled: Bool {
+        topHit == nil && isLoadingAny
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            GeometryReader { geo in
+                let heroH = max(500, geo.size.height * 0.64)
+                ZStack(alignment: .top) {
+                    playBackdrop(width: geo.size.width, height: geo.size.height + 160)
+
+                    ScrollView(showsIndicators: false) {
+                        VStack(spacing: 0) {
+                            heroSection(width: geo.size.width, height: heroH)
+                            resourceSection
+                        }
+                    }
+                    .ignoresSafeArea(edges: .top)
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+            }
+
+            topBar
+                .frame(maxWidth: .infinity, alignment: .top)
+                .zIndex(20)
+        }
+        .task(id: brief.id) {
+            guard !started else { return }
+            started = true
+            await load()
+        }
+        .onChange(of: store.state.videoSources) { _ in
+            Task { await load() }
+        }
+        .sheet(isPresented: $showSources) {
+            VideoSourceView()
+                .environmentObject(store)
+                .environment(\.orbis, pal)
+        }
+        .sheet(item: $detailPick) { p in
+            VideoDetailView(source: p.source, brief: p.brief)
+                .environmentObject(store)
+                .environment(\.orbis, pal)
+        }
+    }
+
+    // MARK: 全屏模糊背景
+
+    private func playBackdrop(width: CGFloat, height: CGFloat) -> some View {
+        ZStack {
+            Color(hex: "090808")
+            if !artURL.isEmpty {
+                RemoteImage(url: artURL)
+                    .frame(width: width, height: height)
+                    .clipped()
+                    .scaleEffect(1.32)
+                    .blur(radius: 52)
+                    .saturation(1.1)
+                    .opacity(0.82)
+            }
+            LinearGradient(
+                stops: [
+                    .init(color: Color.black.opacity(0.18), location: 0.0),
+                    .init(color: Color(hex: "0d0a0a").opacity(0.26), location: 0.34),
+                    .init(color: Color(hex: "0e0b0b").opacity(0.62), location: 0.58),
+                    .init(color: Color(hex: "0b0909").opacity(0.88), location: 0.78),
+                    .init(color: Color(hex: "090808").opacity(0.97), location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .ignoresSafeArea()
+    }
+
+    // MARK: 顶栏（参考截图：左上返回圆钮 + 右上功能胶囊）
+
+    private var topBar: some View {
+        HStack(spacing: 10) {
+            Button(action: {
+                if store.state.hapticsEnabled { Haptics.tap() }
+                dismiss()
+            }) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 42, height: 42)
+                    .contentShape(Circle())
+                    .liquidGlassCircle(
+                        tint: Color(hex: "8f4636").opacity(0.55),
+                        fillOpacity: 0.42,
+                        depth: 0.7,
+                        interactive: true
+                    )
+                    .frame(width: 42, height: 42)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("返回")
+
+            Spacer(minLength: 6)
+
+            HStack(spacing: 0) {
+                Button(action: { Task { await load() } }) {
+                    Group {
+                        if isLoadingAny {
+                            ProgressView().tint(.white).scaleEffect(0.7)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 15, weight: .semibold))
+                        }
+                    }
+                    .foregroundColor(.white)
+                    .frame(width: 46, height: 42)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("重新匹配资源")
+
+                Button(action: {
+                    if store.state.hapticsEnabled { Haptics.tap() }
+                    showSources = true
+                }) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 46, height: 42)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("管理片源")
+            }
+            .liquidGlassCapsule(
+                tint: Color.white.opacity(0.08),
+                fillOpacity: 0.36,
+                depth: 0.7,
+                interactive: false
+            )
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+    }
+
+    // MARK: Hero 主视觉 + 标题 + 播放按钮 + 简介
+
+    private func heroSection(width: CGFloat, height: CGFloat) -> some View {
+        ZStack(alignment: .bottom) {
+            if !artURL.isEmpty {
+                RemoteImage(url: artURL)
+                    .frame(width: width, height: height)
+                    .clipped()
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .white, location: 0.0),
+                                .init(color: .white, location: 0.68),
+                                .init(color: .white.opacity(0.86), location: 0.82),
+                                .init(color: .white.opacity(0.38), location: 0.94),
+                                .init(color: .white.opacity(0.0), location: 1.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+            } else {
+                Color.clear.frame(width: width, height: height)
+            }
+
+            LinearGradient(
+                stops: [
+                    .init(color: Color.black.opacity(0.34), location: 0.0),
+                    .init(color: Color.black.opacity(0.04), location: 0.24),
+                    .init(color: Color.clear, location: 0.46),
+                    .init(color: Color(hex: "0d0909").opacity(0.22), location: 0.66),
+                    .init(color: Color(hex: "0d0909").opacity(0.62), location: 0.84),
+                    .init(color: Color(hex: "0b0909").opacity(0.30), location: 0.96),
+                    .init(color: Color(hex: "0b0909").opacity(0.0), location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+
+            VStack(spacing: 9) {
+                Text(brief.title)
+                    .font(.system(size: 34, weight: .heavy, design: .rounded))
+                    .foregroundColor(.white)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.66)
+                    .shadow(color: Color.black.opacity(0.5), radius: 14, y: 4)
+
+                HStack(spacing: 8) {
+                    if hasScore {
+                        HStack(spacing: 4) {
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(Color(hex: "ff5a4f"))
+                            Text(brief.score)
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundColor(.white)
+                        }
+                    }
+                    if !brief.typeName.isEmpty {
+                        Text(brief.typeName)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.9))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.5), lineWidth: 1)
+                            )
+                    }
+                }
+
+                Text(metaLine)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(.white.opacity(0.86))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+
+                primaryButton
+                    .padding(.top, 8)
+                    .padding(.horizontal, 10)
+
+                HStack(spacing: 24) {
+                    heroCircle(icon: "arrow.clockwise") {
+                        Task { await load() }
+                    }
+                    heroCircle(icon: "slider.horizontal.3") {
+                        if store.state.hapticsEnabled { Haptics.tap() }
+                        showSources = true
+                    }
+                }
+                .padding(.top, 2)
+
+                if !brief.brief.isEmpty {
+                    Text(brief.brief)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(.white.opacity(0.78))
+                        .lineSpacing(3)
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 6)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 12)
+        }
+        .frame(width: width, height: height)
+    }
+
+    private var primaryButton: some View {
+        Button(action: primaryAction) {
+            HStack(spacing: 8) {
+                if topHit == nil && isLoadingAny {
+                    ProgressView().tint(.black).scaleEffect(0.8)
+                } else {
+                    Image(systemName: topHit == nil && allDone ? "arrow.clockwise" : "play.fill")
+                        .font(.system(size: 16, weight: .bold))
+                }
+                Text(primaryTitle)
+                    .font(.system(size: 16, weight: .semibold))
+            }
+            .foregroundColor(Color(hex: "111114"))
+            .frame(maxWidth: .infinity)
+            .frame(height: 52)
+            .contentShape(Capsule(style: .continuous))
+            .background(Color.white.opacity(0.95))
+            .clipShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(primaryDisabled)
+        .opacity(primaryDisabled ? 0.72 : 1)
+    }
+
+    private func heroCircle(icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(.white.opacity(0.92))
+                .frame(width: 42, height: 42)
+                .contentShape(Circle())
+                .liquidGlassCircle(
+                    tint: Color.white.opacity(0.06),
+                    fillOpacity: 0.36,
+                    depth: 0.7,
+                    interactive: true
+                )
+                .frame(width: 42, height: 42)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func primaryAction() {
+        if let top = topHit {
+            if store.state.hapticsEnabled { Haptics.tap() }
+            detailPick = top
+            return
+        }
+        if enabledSources.isEmpty {
+            if store.state.hapticsEnabled { Haptics.tap() }
+            showSources = true
+            return
+        }
+        guard !isLoadingAny else { return }
+        Task { await load() }
+    }
+
+    // MARK: 资源选择（片源胶囊 + 每条线路的卡片）
+
+    private var resourceSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("选择播放资源")
+                    .font(.system(size: 19, weight: .bold, design: .rounded))
+                    .foregroundColor(.white)
+                Spacer(minLength: 8)
+                Text(statusText)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.white.opacity(0.55))
+                    .lineLimit(1)
+            }
+
+            if !enabledSources.isEmpty {
+                chipsRow
+            }
+
+            if enabledSources.isEmpty {
+                noSourcesCard
+            } else {
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(visibleSources) { s in
+                        sourceBlock(s)
+                    }
+                    if allDone && totalHits == 0 {
+                        noHitsCard
+                    }
+                    if allDone && totalHits > 0 && !zeroSources.isEmpty {
+                        Text("未匹配到片源：\(zeroSources.map { $0.name }.joined(separator: "、"))")
+                            .font(.system(size: 11))
+                            .foregroundColor(.white.opacity(0.42))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 2)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 46)
+    }
+
+    private var chipsRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                filterChip(id: "__all__", title: "全部", icon: "square.stack.3d.up.fill", count: totalHits, loading: isLoadingAny)
+                ForEach(enabledSources) { s in
+                    filterChip(
+                        id: s.id,
+                        title: s.name,
+                        icon: "play.tv.fill",
+                        count: resultsBySource[s.id]?.count ?? 0,
+                        loading: loadingIds.contains(s.id)
+                    )
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func filterChip(id: String, title: String, icon: String, count: Int, loading: Bool) -> some View {
+        let selected = selectedFilter == id
+        return Button(action: {
+            if store.state.hapticsEnabled { Haptics.tap() }
+            withAnimation(.easeOut(duration: 0.18)) { selectedFilter = id }
+        }) {
+            HStack(spacing: 5) {
+                if loading {
+                    ProgressView()
+                        .tint(selected ? Color.black : Color.white)
+                        .scaleEffect(0.62)
+                        .frame(width: 12, height: 12)
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                Text(title)
+                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                    .lineLimit(1)
+                if !loading {
+                    Text("\(count)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .opacity(0.62)
+                }
+            }
+            .foregroundColor(selected ? Color(hex: "111114") : .white.opacity(0.9))
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+            .background(selected ? Color.white : Color.white.opacity(0.13))
+            .clipShape(Capsule(style: .continuous))
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(Color.white.opacity(selected ? 0 : 0.12), lineWidth: 0.7)
+            )
+            .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func sourceBlock(_ s: VideoSource) -> some View {
+        if loadingIds.contains(s.id) {
+            HStack(spacing: 8) {
+                ProgressView().tint(.white).scaleEffect(0.75)
+                Text("正在匹配「\(s.name)」的播放线路…")
+                    .font(.system(size: 12))
+                    .foregroundColor(.white.opacity(0.6))
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 8)
+        } else if let hits = resultsBySource[s.id], !hits.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "play.tv.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(Color(hex: "ffb45e"))
+                    Text(s.name)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.white)
+                    Text("\(hits.count) 个资源")
+                        .font(.system(size: 11))
+                        .foregroundColor(.white.opacity(0.48))
+                    Spacer(minLength: 0)
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(hits) { hit in
+                            resourceCard(source: s, hit: hit)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        } else if selectedFilter == s.id {
+            VStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 20, weight: .light))
+                    .foregroundColor(.white.opacity(0.5))
+                Text("「\(s.name)」未找到《\(brief.title)》")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(.white.opacity(0.78))
+                    .multilineTextAlignment(.center)
+                Text("可以换一个片源，或点右上角管理片源启用更多影视源")
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.48))
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 20)
+            .padding(.horizontal, 16)
+            .playGlassCard(corner: 18)
+        }
+    }
+
+    private func resourceCard(source s: VideoSource, hit: VideoBrief) -> some View {
+        let thumb = hit.poster.isEmpty ? (hit.backdrop.isEmpty ? artURL : hit.backdrop) : hit.poster
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return Button(action: {
+            if store.state.hapticsEnabled { Haptics.tap() }
+            detailPick = VideoPick(source: s, brief: hit)
+        }) {
+            VStack(alignment: .leading, spacing: 6) {
+                ZStack(alignment: .topLeading) {
+                    Poster(url: thumb, corner: 16)
+                        .frame(width: 248, height: 140)
+                    LinearGradient(
+                        colors: [Color.clear, Color.black.opacity(0.52)],
+                        startPoint: .center,
+                        endPoint: .bottom
+                    )
+                    .clipShape(shape)
+
+                    Text(s.name)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.55))
+                        .clipShape(Capsule())
+                        .padding(8)
+
+                    if !hit.remark.isEmpty {
+                        VStack {
+                            Spacer(minLength: 0)
+                            HStack {
+                                Spacer(minLength: 0)
+                                Text(hit.remark)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Color.black.opacity(0.55))
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        .padding(8)
+                    }
+                }
+                .frame(width: 248, height: 140)
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+
+                Text(hit.title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                Text(resourceMeta(hit))
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.52))
+                    .lineLimit(1)
+                if !hit.actor.isEmpty || !hit.brief.isEmpty {
+                    Text(hit.actor.isEmpty ? hit.brief : "主演：\(hit.actor)")
+                        .font(.system(size: 11))
+                        .foregroundColor(.white.opacity(0.42))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .frame(width: 248, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func resourceMeta(_ hit: VideoBrief) -> String {
+        var parts: [String] = []
+        if !hit.year.isEmpty { parts.append(hit.year) }
+        if !hit.area.isEmpty { parts.append(hit.area) }
+        if !hit.typeName.isEmpty { parts.append(hit.typeName) }
+        if !hit.remark.isEmpty { parts.append(hit.remark) }
+        return parts.isEmpty ? s_nameFallback(hit) : parts.joined(separator: " · ")
+    }
+
+    private func s_nameFallback(_ hit: VideoBrief) -> String {
+        hit.sourceName.isEmpty ? "可播放资源" : hit.sourceName
+    }
+
+    private var noSourcesCard: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "antenna.radiowaves.left.and.right.slash")
+                .font(.system(size: 26, weight: .light))
+                .foregroundColor(Color(hex: "ffb45e"))
+            Text("还没有启用影视源")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(.white)
+            Text("TMDB 负责发现影片；启用一个或多个苹果 CMS 影视源后，这里会自动并行匹配可播放线路。")
+                .font(.system(size: 12))
+                .foregroundColor(.white.opacity(0.6))
+                .multilineTextAlignment(.center)
+                .lineSpacing(3)
+            Button(action: {
+                if store.state.hapticsEnabled { Haptics.tap() }
+                showSources = true
+            }) {
+                Text("管理片源")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 22)
+                    .frame(height: 40)
+                    .contentShape(Capsule())
+                    .liquidGlassCapsule(
+                        tint: OrbisTheme.glassBlue.opacity(0.85),
+                        fillOpacity: 0.88,
+                        depth: 0.8,
+                        interactive: true
+                    )
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 2)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 22)
+        .playGlassCard(corner: 20)
+    }
+
+    private var noHitsCard: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "film.stack")
+                .font(.system(size: 24, weight: .light))
+                .foregroundColor(.white.opacity(0.5))
+            Text("未找到可播放资源")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(.white)
+            Text("已搜索 \(enabledSources.count) 个启用片源，可能是片名不一致或片源暂时不可用。可以重新匹配或启用更多片源。")
+                .font(.system(size: 12))
+                .foregroundColor(.white.opacity(0.58))
+                .multilineTextAlignment(.center)
+                .lineSpacing(3)
+            HStack(spacing: 10) {
+                Button(action: { Task { await load() } }) {
+                    Text("重新匹配")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 20)
+                        .frame(height: 40)
+                        .contentShape(Capsule())
+                        .liquidGlassCapsule(tint: OrbisTheme.glassBlue.opacity(0.85), fillOpacity: 0.88, depth: 0.8, interactive: true)
+                }
+                .buttonStyle(.plain)
+                Button(action: { showSources = true }) {
+                    Text("管理片源")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 20)
+                        .frame(height: 40)
+                        .contentShape(Capsule())
+                        .liquidGlassCapsule(tint: Color.white.opacity(0.08), fillOpacity: 0.36, depth: 0.7, interactive: true)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.top, 2)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 22)
+        .playGlassCard(corner: 20)
+    }
+
+    // MARK: 并行匹配（每完成一个片源就刷新一次）
+
+    @MainActor
+    private func load() async {
+        let sources = enabledSources
+        let req = UUID()
+        requestId = req
+        selectedFilter = "__all__"
+        resultsBySource = [:]
+        loadingIds = Set(sources.map { $0.id })
+        guard !sources.isEmpty else { return }
+        let title = brief.title
+        await withTaskGroup(of: (String, [VideoBrief]).self) { group in
+            for s in sources {
+                group.addTask {
+                    let list = await VideoService.fetchList(source: s, key: title, page: 1)
+                    return (s.id, list)
+                }
+            }
+            for await (sid, list) in group {
+                guard !Task.isCancelled, self.requestId == req else { continue }
+                self.resultsBySource[sid] = Self.ranked(list, query: title)
+                self.loadingIds.remove(sid)
+            }
+        }
+    }
+
+    private static func ranked(_ list: [VideoBrief], query: String) -> [VideoBrief] {
+        let q = normalized(query)
+        guard !q.isEmpty else { return list }
+        return list.sorted { a, b in
+            score(a.title, q) > score(b.title, q)
+        }
+    }
+
+    private static func normalized(_ s: String) -> String {
+        String(s.lowercased().filter { $0.isLetter || $0.isNumber })
+    }
+
+    private static func score(_ title: String, _ q: String) -> Int {
+        let t = normalized(title)
+        if t == q { return 3 }
+        if t.hasPrefix(q) || q.hasPrefix(t) { return 2 }
+        if t.contains(q) || q.contains(t) { return 1 }
+        return 0
+    }
+}
+
+private extension View {
+    func playGlassCard(corner: CGFloat = 20) -> some View {
+        self.background {
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: corner, style: .continuous)
+                        .fill(Color.white.opacity(0.04))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: corner, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.7)
+                )
         }
     }
 }

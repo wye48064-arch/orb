@@ -71,6 +71,7 @@ struct AudioLibraryView: View {
                     }
                     .padding(.horizontal, 13)
                     .frame(height: 38)
+                    .contentShape(Capsule(style: .continuous))
                     .liquidGlassCapsule(fillOpacity: 0.5, depth: 0.6, interactive: true)
                 }
                 Spacer(minLength: 4)

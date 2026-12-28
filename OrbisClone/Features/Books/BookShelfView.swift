@@ -147,6 +147,7 @@ struct BookShelfView: View {
                     }
                     .padding(.horizontal, 13)
                     .frame(height: 38)
+                    .contentShape(Capsule(style: .continuous))
                     .liquidGlassCapsule(fillOpacity: 0.5, depth: 0.6, interactive: true)
                 }
                 Spacer(minLength: 4)
@@ -306,11 +307,14 @@ struct HeaderIconButton: View {
                 .font(.system(size: 16, weight: .medium))
                 .foregroundColor(tint ?? pal.ink)
                 .frame(width: 40, height: 40)
+                .contentShape(Circle())
                 .liquidGlassCircle(
                     fillOpacity: 0.60,
                     depth: 0.6,
                     interactive: true
                 )
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
