@@ -225,9 +225,9 @@ struct HeaderIconButton: View {
                 .foregroundColor(tint ?? pal.ink)
                 .frame(width: 40, height: 40)
                 .liquidGlassCircle(
-                    tint: pal.card,
-                    fillOpacity: pal.isDark ? 0.48 : 0.60,
-                    depth: 0.8
+                    fillOpacity: 0.60,
+                    depth: 0.6,
+                    interactive: true
                 )
         }
         .buttonStyle(.plain)

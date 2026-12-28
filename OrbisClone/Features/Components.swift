@@ -164,9 +164,8 @@ struct CardBackground: ViewModifier {
         content
             .liquidGlassCard(
                 corner: corner,
-                tint: pal.card,
-                fillOpacity: pal.isDark ? 0.50 : 0.60,
-                depth: 0.85
+                fillOpacity: 0.60,
+                depth: 0.75
             )
     }
 }

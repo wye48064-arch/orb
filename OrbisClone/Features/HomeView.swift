@@ -77,9 +77,9 @@ struct ToastView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .liquidGlassCapsule(
-                tint: Color.black.opacity(0.80),
-                fillOpacity: 0.62,
-                depth: 1.3
+                tint: Color.black.opacity(0.65),
+                fillOpacity: 0.66,
+                depth: 1.0
             )
     }
 }
@@ -117,25 +117,13 @@ struct OrbisTabBar: View {
                     .frame(height: 44)
                     .background {
                         if selected {
-                            // 选中态：胶囊玻璃滑块（液态玻璃 tab bar 的聚焦镜片）
+                            // 选中态：克制的主题色微填充（不再叠加高光描边和投影，避免“塑料片”感）
                             Capsule(style: .continuous)
-                                .fill(pal.accent.opacity(pal.isDark ? 0.26 : 0.15))
+                                .fill(pal.accent.opacity(pal.isDark ? 0.24 : 0.13))
                                 .overlay(
                                     Capsule(style: .continuous)
-                                        .strokeBorder(
-                                            LinearGradient(
-                                                colors: [
-                                                    Color.white.opacity(pal.isDark ? 0.50 : 0.95),
-                                                    Color.white.opacity(0.08),
-                                                    pal.accent.opacity(pal.isDark ? 0.35 : 0.22)
-                                                ],
-                                                startPoint: .topLeading,
-                                                endPoint: .bottomTrailing
-                                            ),
-                                            lineWidth: 0.9
-                                        )
+                                        .strokeBorder(Color.white.opacity(pal.isDark ? 0.16 : 0.32), lineWidth: 0.5)
                                 )
-                                .shadow(color: pal.accent.opacity(pal.isDark ? 0.28 : 0.16), radius: 8, y: 2)
                                 .matchedGeometryEffect(id: "orbis.tab.glassPill", in: glassNS)
                         }
                     }
@@ -146,9 +134,8 @@ struct OrbisTabBar: View {
         }
         .padding(4)
         .liquidGlassCapsule(
-            tint: pal.card,
-            fillOpacity: pal.isDark ? 0.42 : 0.50,
-            depth: 1.5
+            fillOpacity: 0.50,
+            depth: 0.8
         )
         .padding(.horizontal, 16)
         .padding(.bottom, 4)
@@ -198,9 +185,8 @@ struct MiniPlayerBar: View {
             .padding(.vertical, 8)
             .liquidGlassCard(
                 corner: 26,
-                tint: pal.card,
-                fillOpacity: pal.isDark ? 0.46 : 0.54,
-                depth: 1.3
+                fillOpacity: 0.54,
+                depth: 0.8
             )
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
@@ -306,9 +292,9 @@ struct HomeDashboardView: View {
                     .foregroundColor(pal.ink)
                     .frame(width: 40, height: 40)
                     .liquidGlassCircle(
-                        tint: pal.card,
-                        fillOpacity: pal.isDark ? 0.48 : 0.58,
-                        depth: 0.8
+                        fillOpacity: 0.58,
+                        depth: 0.6,
+                        interactive: true
                     )
             }
             .buttonStyle(.plain)
@@ -370,9 +356,9 @@ struct HomeDashboardView: View {
             .padding(.horizontal, 14)
             .frame(height: 46)
             .liquidGlassCapsule(
-                tint: pal.card,
-                fillOpacity: pal.isDark ? 0.48 : 0.58,
-                depth: 0.9
+                fillOpacity: 0.58,
+                depth: 0.7,
+                interactive: true
             )
         }
         .buttonStyle(.plain)
@@ -627,24 +613,23 @@ struct OrbitCard: View {
             .frame(height: 200)
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay {
-                // 玻璃镜缘：顶部亮、底部透的斜向高光描边
+                // 极淡的一圈轮廓高光，避免厚重“贴纸边”
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
                             stops: [
-                                .init(color: Color.white.opacity(0.70), location: 0.0),
-                                .init(color: Color.white.opacity(0.10), location: 0.35),
-                                .init(color: Color.white.opacity(0.06), location: 0.65),
-                                .init(color: Color.white.opacity(0.32), location: 1.0)
+                                .init(color: Color.white.opacity(0.34), location: 0.0),
+                                .init(color: Color.white.opacity(0.05), location: 0.35),
+                                .init(color: Color.white.opacity(0.03), location: 0.65),
+                                .init(color: Color.white.opacity(0.14), location: 1.0)
                             ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ),
-                        lineWidth: 1.1
+                        lineWidth: 0.8
                     )
             }
-            .shadow(color: Color.black.opacity(0.12), radius: 12, y: 6)
-            .shadow(color: (colors.first ?? .black).opacity(0.22), radius: 18, y: 10)
+            .shadow(color: Color.black.opacity(0.08), radius: 8, y: 3)
             .padding(.horizontal, 2)
             .padding(.bottom, 22)
         }

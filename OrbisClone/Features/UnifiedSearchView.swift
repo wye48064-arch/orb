@@ -89,9 +89,8 @@ struct UnifiedSearchView: View {
             .padding(.horizontal, 14)
             .frame(height: 40)
             .liquidGlassCapsule(
-                tint: pal.card,
-                fillOpacity: pal.isDark ? 0.48 : 0.60,
-                depth: 0.75
+                fillOpacity: 0.60,
+                depth: 0.6
             )
 
             Button(action: { runSearch() }) {
@@ -103,7 +102,8 @@ struct UnifiedSearchView: View {
                     .liquidGlassCapsule(
                         tint: pal.accent,
                         fillOpacity: 0.82,
-                        depth: 0.85
+                        depth: 0.7,
+                        interactive: true
                     )
             }
             .buttonStyle(.plain)
