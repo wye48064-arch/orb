@@ -635,7 +635,7 @@ struct SettingsView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(pal.ink)
                 Spacer()
-                Text("v1.3.1")
+                Text("v1.3.2")
                     .font(.system(size: 12))
                     .foregroundColor(pal.sub)
             }
