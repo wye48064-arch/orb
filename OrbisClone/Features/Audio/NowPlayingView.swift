@@ -1330,10 +1330,12 @@ private struct ArtworkSwipeGestureSurface: UIViewRepresentable {
 // MARK: - 全屏「模糊封面 + 流光」背景（BetterLyrics 分层思路 + Metal 管线）
 //
 // 分层（参照 BetterLyrics「Lyrics Background」引擎）：
-//   ① Cover Overlay：当前封面高斯模糊后拉伸铺满整屏（「封面模糊图」底色）；
-//   ② Fluid Overlay：由封面主色（k-means 4 色）生成的动态流体渐变（FBM 域扭曲 + 正弦流带）；
+//   ① Cover Overlay：当前封面高斯模糊后按 aspect-fill 等比铺满整屏（「模糊封面」底色，
+//      保留封面原有的明暗与色彩走向，只做很轻的压暗）；
+//   ② Fluid Overlay：由封面主色（k-means 4 色）生成的动态流体渐变（FBM 域扭曲 + 正弦流带），
+//      以滤色（screen）方式叠加在封面上「加光」，不替换封面像素，避免把底色糊成一片黑；
 //   ③ Light Wave：在流体上叠加流动光影，并做屏幕空间抖动消除色带（Color Dithering）；
-//   ④ 统一压暗 + 底部 / 顶部 / 边缘渐隐，保证白色控件与状态栏可读。
+//   ④ 轻度高光限幅 + 底部 / 顶部 / 边缘渐隐，保证白色控件与状态栏可读。
 // 着色器数学移植自 BetterLyrics `FluidBackgroundEffect.cs`
 //   （https://github.com/jayfunc/BetterLyrics，GPL-3.0；其上注明源自
 //    Storyteller-Studios/Isolation 的 effect.hlsl）。仅个人使用，不再分发。
@@ -1343,8 +1345,8 @@ private struct OrbisFluidUniforms {
     var size: SIMD2<Float> = .zero
     var time: Float = 0
     var blend: Float = 1
-    var fluidMix: Float = 0.60
-    var coverDim: Float = 0.58
+    var fluidMix: Float = 0.55
+    var coverDim: Float = 0.92
     var aspect: Float = 1
     var previousAspect: Float = 1
     var c1: SIMD4<Float> = SIMD4<Float>(0.20, 0.19, 0.24, 1)
@@ -1684,9 +1686,9 @@ private final class OrbisFluidAssets {
 
     private static let context = CIContext(options: [.cacheIntermediates: false])
 
-    /// Cover Overlay：长边 360px → 高斯模糊 16 → RGBA8 纹理（只算一次，不每帧模糊）
+    /// Cover Overlay：长边 512px → 高斯模糊 16 → RGBA8 纹理（只算一次，不每帧模糊）
     private static func makeCoverTexture(image: CGImage, device: MTLDevice) -> MTLTexture? {
-        let fit = min(1, 360 / CGFloat(max(image.width, image.height)))
+        let fit = min(1, 512 / CGFloat(max(image.width, image.height)))
         let width = max(1, Int((CGFloat(image.width) * fit).rounded()))
         let height = max(1, Int((CGFloat(image.height) * fit).rounded()))
         let source = CIImage(cgImage: image).transformed(by: CGAffineTransform(
@@ -2035,13 +2037,27 @@ private final class OrbisFluidRenderer: @unchecked Sendable {
         return saturate(orbisLightWave(comp, uv, t, rnd1, rnd2, rnd3));
     }
 
-    float3 orbisCompose(float2 uv, constant Uniforms &u, texture2d<float> cover,
+    float2 orbisCoverUV(float2 uv, float artAspect, float screenAspect) {
+        // aspect-fill：等比放大到铺满屏幕，多出的部分裁掉；不拉伸，也不留黑边
+        float2 scale = float2(1.0);
+        if (artAspect > screenAspect) {
+            scale.x = screenAspect / max(artAspect, 0.0001);
+        } else {
+            scale.y = artAspect / max(screenAspect, 0.0001);
+        }
+        return (uv - 0.5) * scale + 0.5;
+    }
+
+    float3 orbisCompose(float2 uv, constant Uniforms &u, texture2d<float> cover, float artAspect,
                         float4 c1, float4 c2, float4 c3, float4 c4) {
         constexpr sampler coverSampler(coord::normalized, address::clamp_to_edge, filter::linear);
-        // Cover Overlay：模糊封面拉伸铺满（BetterLyrics 同款），再与流体层按比例混合
-        float3 base = cover.sample(coverSampler, uv).rgb * u.coverDim;
-        float3 fluid = orbisFluid(uv, u.time, c1, c2, c3, c4, u.rnd.x, u.rnd.y, u.rnd.z);
-        return mix(base, fluid, u.fluidMix);
+        // Cover Overlay：模糊封面铺底，保留封面自身的明暗结构与色彩走向
+        float screenAspect = u.size.x / max(u.size.y, 1.0);
+        float3 base = saturate(cover.sample(coverSampler, orbisCoverUV(uv, artAspect, screenAspect)).rgb) * u.coverDim;
+        // Fluid Overlay：流体以 screen 方式给封面「加光」，不替换封面像素
+        float3 glow = orbisFluid(uv, u.time, c1, c2, c3, c4, u.rnd.x, u.rnd.y, u.rnd.z) * 0.40;
+        float3 lit = 1.0 - (1.0 - base) * (1.0 - glow);
+        return mix(base, lit, u.fluidMix);
     }
 
     fragment float4 orbisFluidFragment(Vertex v [[stage_in]],
@@ -2049,24 +2065,24 @@ private final class OrbisFluidRenderer: @unchecked Sendable {
         texture2d<float> current [[texture(0)]],
         texture2d<float> previous [[texture(1)]]) {
         float2 uv = v.uv;
-        float3 cur = orbisCompose(uv, u, current, u.c1, u.c2, u.c3, u.c4);
+        float3 cur = orbisCompose(uv, u, current, u.aspect, u.c1, u.c2, u.c3, u.c4);
         float3 color = cur;
         if (u.blend < 0.999) {
-            float3 prev = orbisCompose(uv, u, previous, u.p1, u.p2, u.p3, u.p4);
+            float3 prev = orbisCompose(uv, u, previous, u.previousAspect, u.p1, u.p2, u.p3, u.p4);
             color = mix(prev, cur, clamp(u.blend, 0.0, 1.0));
         }
         // BetterLyrics 屏幕空间抖动：消除渐变色带
         color = saturate(color + orbisDither(v.position.xy, u.time));
-        // 白色控件可读性：限制高光峰值
+        // 白色控件可读性：只压最亮的高光，不整体压暗
         float peak = max(color.r, max(color.g, color.b));
         float brightness = dot(color, float3(0.299, 0.587, 0.114));
         float highlight = mix(peak, brightness, 0.18);
-        float ceiling = 0.66;
+        float ceiling = 0.74;
         color *= min(1.0, ceiling / max(highlight, 0.001));
         // 底部 / 顶部（状态栏后）/ 边缘渐隐
-        float bottomShade = smoothstep(0.30, 1.0, v.uv.y) * 0.38;
-        float topShade = orbisDescendingSmooth(0.22, 0.0, v.uv.y) * 0.18;
-        float edgeShade = smoothstep(0.30, 0.78, length(v.uv - 0.5)) * 0.16;
+        float bottomShade = smoothstep(0.30, 1.0, v.uv.y) * 0.26;
+        float topShade = orbisDescendingSmooth(0.22, 0.0, v.uv.y) * 0.14;
+        float edgeShade = smoothstep(0.30, 0.78, length(v.uv - 0.5)) * 0.06;
         color *= max(0.0, 1.0 - bottomShade - topShade - edgeShade);
         // 量化前的细噪点，防 8bit 色带（暂停 / 减弱动效时屏幕空间噪声保持静止）
         float noise = fract(52.9829189 * fract(dot(v.position.xy, float2(0.06711056, 0.00583715)))) - 0.5;
