@@ -14,6 +14,26 @@ struct AudioLibraryView: View {
     @State private var selectedAudioSourceId = ""
     @State private var searchTask: Task<Void, Never>?
     @State private var searchRequestId = UUID()
+    /// 歌曲列表首次展示时的顺序快照：点播只高亮当前行，不因「最近播放」置顶而重排
+    @State private var stableRecentIds: [String] = []
+
+    private var orderedRecentSongs: [Song] {
+        let recent = store.state.recentSongs
+        guard !stableRecentIds.isEmpty else { return recent }
+        var byId: [String: Song] = [:]
+        for song in recent { byId[song.id] = song }
+        var out: [Song] = []
+        var seen = Set<String>()
+        for id in stableRecentIds {
+            if let song = byId[id], seen.insert(id).inserted {
+                out.append(song)
+            }
+        }
+        for song in recent where seen.insert(song.id).inserted {
+            out.append(song)
+        }
+        return out
+    }
 
     private var pageBackground: Color {
         pal.isDark ? Color.black : Color(.systemGroupedBackground)
@@ -82,6 +102,11 @@ struct AudioLibraryView: View {
                 AudioSourceView()
                     .environmentObject(store)
                     .environment(\.orbis, pal)
+            }
+            .onAppear {
+                if stableRecentIds.isEmpty {
+                    stableRecentIds = store.state.recentSongs.map { $0.id }
+                }
             }
             .onDisappear {
                 searchTask?.cancel()
@@ -154,7 +179,7 @@ struct AudioLibraryView: View {
         } else if store.state.recentSongs.isEmpty {
             emptyHint(icon: "music.note", text: "还没有歌曲")
         } else {
-            songList(store.state.recentSongs)
+            songList(orderedRecentSongs)
         }
     }
 

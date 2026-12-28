@@ -32,6 +32,12 @@ struct NowPlayingView: View {
     @State private var userScrollPauseUntil: Date = .distantPast
     @State private var resumeTask: Task<Void, Never>?
 
+    // 版面：下方控件实际高度，用于精确计算封面可用空间（不写死封面尺寸）
+    @State private var lowerChromeHeight: CGFloat = 286
+    private let grabberHeight: CGFloat = 26
+    private let coverGapTop: CGFloat = 2
+    private let coverGapBottom: CGFloat = 10
+
     private var song: Song? { player.current }
 
     private var totalDuration: Double {
@@ -84,38 +90,30 @@ struct NowPlayingView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let side = min(geo.size.width - 44, geo.size.height * 0.44)
-            ZStack {
-                ambientBackground
-
-                VStack(spacing: 0) {
-                    grabber
-
-                    if lyricMode {
-                        lyricHeaderRow
-                            .padding(.top, 2)
-                        lyricsPane
-                    } else {
-                        Spacer(minLength: 6)
-                        bigCover(side: side)
-                        Spacer(minLength: 14)
-                        bigTitleRow
-                        Spacer(minLength: 6)
-                    }
-
-                    progressSection
-                    controlsRow
-                    volumeRow
-                    bottomRow
+            let safeSize = CGSize(
+                width: geo.size.width,
+                height: max(0, geo.size.height - geo.safeAreaInsets.top - geo.safeAreaInsets.bottom)
+            )
+            Group {
+                if lyricMode {
+                    lyricLayout(size: safeSize)
+                } else {
+                    coverLayout(size: safeSize)
                 }
-                .padding(.horizontal, 22)
-                .padding(.bottom, 4)
             }
-            .frame(width: geo.size.width, height: geo.size.height)
+            .padding(.top, geo.safeAreaInsets.top)
+            .padding(.bottom, geo.safeAreaInsets.bottom)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
         }
+        // 背景单独放在 background 层并忽略安全区：不会把内容布局撑出屏幕
+        .background(ambientBackground)
         .offset(y: dragOffset)
         .preferredColorScheme(.dark)
-        .onReceive(player.$progress) { value in
+        .onPreferenceChange(LowerChromeHeightKey.self) { height in
+            guard height > 0, abs(height - lowerChromeHeight) > 0.5 else { return }
+            lowerChromeHeight = height
+        }
+        .onReceive(player.clock.$time) { value in
             guard !isScrubbing else { return }
             if abs(value - barTime) > 0.001 { barTime = value }
         }
@@ -149,6 +147,77 @@ struct NowPlayingView: View {
         }
     }
 
+    // MARK: 安全区内的两种布局
+
+    @ViewBuilder
+    private func coverLayout(size: CGSize) -> some View {
+        let horizontal: CGFloat = 22
+        let maxSide = max(120, size.width - horizontal * 2)
+        let fixed = grabberHeight + coverGapTop + coverGapBottom + lowerChromeHeight
+        let available = size.height - fixed
+
+        if available >= 150 {
+            let side = min(maxSide, available)
+            VStack(spacing: 0) {
+                grabber
+                Spacer(minLength: coverGapTop)
+                bigCover(side: side)
+                Spacer(minLength: coverGapBottom)
+                lowerChrome
+            }
+            .padding(.horizontal, horizontal)
+            .padding(.bottom, 2)
+            .frame(width: size.width, height: size.height, alignment: .top)
+        } else {
+            // 极端小屏 / 横屏：不挤压也不溢出，改为安全区内滚动
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 0) {
+                    grabber
+                    bigCover(side: max(140, min(maxSide, size.height * 0.34)))
+                        .padding(.top, 8)
+                    lowerChrome
+                        .padding(.top, 12)
+                }
+                .padding(.horizontal, horizontal)
+                .padding(.bottom, 12)
+            }
+            .frame(width: size.width, height: size.height)
+        }
+    }
+
+    private func lyricLayout(size: CGSize) -> some View {
+        VStack(spacing: 0) {
+            grabber
+            lyricHeaderRow
+                .padding(.top, 2)
+            lyricsPane
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            progressSection
+            controlsRow
+            volumeRow
+            bottomRow
+        }
+        .padding(.horizontal, 22)
+        .padding(.bottom, 2)
+        .frame(width: size.width, height: size.height, alignment: .top)
+    }
+
+    /// 封面模式下的下方控件组（歌名歌手 / 进度条 / 控制排 / 音量 / 底排）
+    private var lowerChrome: some View {
+        VStack(spacing: 0) {
+            bigTitleRow
+            progressSection
+            controlsRow
+            volumeRow
+            bottomRow
+        }
+        .background(
+            GeometryReader { proxy in
+                Color.clear.preference(key: LowerChromeHeightKey.self, value: proxy.size.height)
+            }
+        )
+    }
+
     // MARK: 顶部拖拽小横条
 
     private var grabber: some View {
@@ -180,35 +249,39 @@ struct NowPlayingView: View {
     // MARK: 氛围背景（模糊 + 压暗 + 降饱和）
 
     private var ambientBackground: some View {
-        ZStack {
-            Color(hex: "0a0a0c")
+        GeometryReader { geo in
+            ZStack {
+                Color(hex: "0a0a0c")
 
-            if let art = artwork {
-                Image(uiImage: art)
-                    .resizable()
-                    .scaledToFill()
-                    .blur(radius: 70, opaque: true)
-                    .saturation(0.45)
-                    .scaleEffect(1.35)
+                if let art = artwork {
+                    Image(uiImage: art)
+                        .resizable()
+                        .scaledToFill()
+                        .blur(radius: 70, opaque: true)
+                        .saturation(0.45)
+                        .scaleEffect(1.35)
+                        .transition(.opacity)
+                } else {
+                    LinearGradient(
+                        colors: [Color(hex: "22201e"), Color(hex: "0d0d0f")],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                     .transition(.opacity)
-            } else {
+                }
+
                 LinearGradient(
-                    colors: [Color(hex: "22201e"), Color(hex: "0d0d0f")],
+                    colors: [
+                        Color.black.opacity(0.42),
+                        Color.black.opacity(0.55),
+                        Color.black.opacity(0.78)
+                    ],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .transition(.opacity)
             }
-
-            LinearGradient(
-                colors: [
-                    Color.black.opacity(0.42),
-                    Color.black.opacity(0.55),
-                    Color.black.opacity(0.78)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -679,6 +752,13 @@ struct NowPlayingView: View {
 }
 
 // MARK: - 细线进度条（无圆点，拖动加粗 + 气泡）
+
+private struct LowerChromeHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
 
 private struct NowPlayingBar: View {
     let fraction: Double

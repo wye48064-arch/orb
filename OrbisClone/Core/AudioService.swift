@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import MediaPlayer
+import Combine
 
 enum AudioService {
 
@@ -303,9 +304,16 @@ enum AudioService {
 
 // MARK: - 全局音频播放器
 
+/// 仅承载播放进度的轻量模型：周期定时器只更新它，不触发 AudioPlayer.objectWillChange，
+/// 因此迷你播放器、歌曲列表等不关心进度的视图不会每 0.5 秒重绘。
+final class PlaybackClock: ObservableObject {
+    @Published var time: Double = 0
+}
+
 final class AudioPlayer: ObservableObject {
     @Published var current: Song?
     @Published var isPlaying = false
+    /// 仅保存切歌 / seek / 播放结束等离散进度快照；周期进度走 `clock`
     @Published var progress: Double = 0
     @Published var duration: Double = 0
     @Published var loading = false
@@ -317,6 +325,8 @@ final class AudioPlayer: ObservableObject {
     @Published var queueIndex: Int = 0
     /// 0 顺序 / 1 单曲 / 2 随机
     @Published var playMode: Int = 0
+
+    let clock = PlaybackClock()
 
     private var player: AVPlayer?
     private var timeObserver: Any?
@@ -337,13 +347,13 @@ final class AudioPlayer: ObservableObject {
         if let e = endObserver { NotificationCenter.default.removeObserver(e) }
     }
 
-    /// 当前实际播放时间（AVPlayer 为准，定时器 / 进度条读它）
+    /// 当前实际播放时间（AVPlayer 为准，进度条读它）
     var currentPlaybackTime: Double {
         if let pending = pendingSeekTarget { return pending }
-        guard let p = player else { return progress }
+        guard let p = player else { return clock.time }
         let sec = CMTimeGetSeconds(p.currentTime())
         if sec.isFinite && sec >= 0 { return sec }
-        return progress
+        return clock.time
     }
 
     func play(_ song: Song, store: AppStore) async {
@@ -370,6 +380,7 @@ final class AudioPlayer: ObservableObject {
         current = song
         duration = max(song.duration, 0)
         progress = 0
+        clock.time = 0
         streamURL = ""
         pendingSeekTarget = nil
         player?.pause()
@@ -414,10 +425,14 @@ final class AudioPlayer: ObservableObject {
         player = p
         duration = song.duration > 0 ? song.duration : 0
         progress = 0
+        clock.time = 0
         timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self, weak p] t in
             guard let self = self, let p = p, self.player === p else { return }
             let sec = CMTimeGetSeconds(t)
-            if sec.isFinite && sec >= 0 { self.progress = sec }
+            // 只更新独立进度模型，绝不改动 AudioPlayer 的 @Published 属性
+            if sec.isFinite && sec >= 0 && abs(sec - self.clock.time) > 0.001 {
+                self.clock.time = sec
+            }
             if let it = p.currentItem {
                 let d = CMTimeGetSeconds(it.duration)
                 if d.isFinite && d > 0 && abs(d - self.duration) > 0.2 {
@@ -447,6 +462,7 @@ final class AudioPlayer: ObservableObject {
         let upper = duration > 0 ? duration : max(0, t)
         let target = min(max(0, t), upper)
         progress = target
+        clock.time = target
         pendingSeekTarget = target
         guard let p = player else {
             pendingSeekTarget = nil
@@ -460,6 +476,7 @@ final class AudioPlayer: ObservableObject {
                 guard let self = self, self.loadToken == token, self.player === p else { return }
                 self.pendingSeekTarget = nil
                 self.progress = target
+                self.clock.time = target
                 if shouldResume && self.isPlaying {
                     p.play()
                 }
@@ -587,6 +604,7 @@ final class AudioPlayer: ObservableObject {
             isPlaying = false
             player?.pause()
             progress = duration
+            clock.time = duration
         }
     }
 }

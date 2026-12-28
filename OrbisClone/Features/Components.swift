@@ -1,20 +1,97 @@
 import SwiftUI
+import UIKit
 
-/// 远程图片（AsyncImage 封装）
+// MARK: - 封面图内存缓存（NSCache）
+
+/// 全局封面图缓存：迷你播放器、歌曲列表、专辑/影库海报共用。
+/// 相同 URL 再次出现时同步命中缓存，首帧即显示图片，不经过占位图，也不会因视图重绘而闪烁。
+final class ImageMemoryCache {
+    static let shared = ImageMemoryCache()
+    private let cache = NSCache<NSString, UIImage>()
+
+    private init() {
+        cache.countLimit = 400
+        cache.totalCostLimit = 128 * 1024 * 1024
+    }
+
+    func image(for urlString: String) -> UIImage? {
+        guard !urlString.isEmpty else { return nil }
+        return cache.object(forKey: urlString as NSString)
+    }
+
+    func store(_ image: UIImage, for urlString: String) {
+        guard !urlString.isEmpty else { return }
+        let cost = Int(image.size.width * image.scale * image.size.height * image.scale * 4)
+        cache.setObject(image, forKey: urlString as NSString, cost: max(cost, 1))
+    }
+}
+
+/// 单张远程图的加载器：只在自己持有的 URL 上发布图片，父视图重绘不会重建它，
+/// 歌曲未切换时同一 URL 直接复用已加载的 UIImage。
+final class RemoteImageLoader: ObservableObject {
+    @Published var image: UIImage?
+    private var loadedURL: String = ""
+
+    init(url: String) {
+        if let cached = ImageMemoryCache.shared.image(for: url) {
+            image = cached
+            loadedURL = url
+        }
+    }
+
+    @MainActor
+    func load(_ urlString: String) async {
+        guard !urlString.isEmpty else {
+            loadedURL = ""
+            image = nil
+            return
+        }
+        if loadedURL == urlString, image != nil { return }
+        if let cached = ImageMemoryCache.shared.image(for: urlString) {
+            loadedURL = urlString
+            image = cached
+            return
+        }
+        if loadedURL != urlString {
+            loadedURL = urlString
+            image = nil
+        }
+        guard let url = URL(string: urlString) else { return }
+        do {
+            let (data, _) = try await URLSession.shared.data(from: url)
+            guard !Task.isCancelled,
+                  let img = UIImage(data: data),
+                  loadedURL == urlString else { return }
+            ImageMemoryCache.shared.store(img, for: urlString)
+            image = img
+        } catch {
+            // 失败保持占位图
+        }
+    }
+}
+
+/// 远程图片（带 NSCache 缓存）
 struct RemoteImage: View {
     let url: String
+    @StateObject private var loader: RemoteImageLoader
+
+    init(url: String) {
+        self.url = url
+        _loader = StateObject(wrappedValue: RemoteImageLoader(url: url))
+    }
 
     var body: some View {
-        if let u = URL(string: url), !url.isEmpty {
-            AsyncImage(url: u) { phase in
-                if case .success(let img) = phase {
-                    img.resizable().aspectRatio(contentMode: .fill)
-                } else {
-                    placeholder
-                }
+        Group {
+            if let img = loader.image {
+                Image(uiImage: img)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                placeholder
             }
-        } else {
-            placeholder
+        }
+        .task(id: url) {
+            await loader.load(url)
         }
     }
 

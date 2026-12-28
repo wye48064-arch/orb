@@ -417,8 +417,8 @@ struct MiniPlayerAccessory: View {
     var body: some View {
         if let song = player.current {
             HStack(spacing: 10) {
-                Poster(url: song.cover, corner: 8)
-                    .frame(width: 36, height: 36)
+                MiniPlayerCover(url: song.cover)
+                    .equatable()
                 VStack(alignment: .leading, spacing: 1) {
                     Text(song.name)
                         .font(.system(size: 13, weight: .semibold))
@@ -452,5 +452,16 @@ struct MiniPlayerAccessory: View {
             .contentShape(Rectangle())
             .onTapGesture { showNow = true }
         }
+    }
+}
+
+/// 迷你播放器封面：只依赖 URL，歌曲未切换时 Equatable 直接跳过重绘；
+/// 图片来自全局 NSCache，进度定时器更新不会触发本视图刷新。
+private struct MiniPlayerCover: View, Equatable {
+    let url: String
+
+    var body: some View {
+        Poster(url: url, corner: 8)
+            .frame(width: 36, height: 36)
     }
 }
