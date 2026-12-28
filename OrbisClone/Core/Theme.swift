@@ -81,32 +81,7 @@ enum OrbisTheme {
 }
 
 extension UIColor {
-    var averageColor: UIColor? {
-        guard let cg = self.cgImage else { return nil }
-        let w = 8
-        let h = 8
-        var rgba = [UInt8](repeating: 0, count: w * h * 4)
-        let space = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(data: &rgba, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
-        var r = 0.0
-        var g = 0.0
-        var b = 0.0
-        var n = 0.0
-        var i = 0
-        while i < rgba.count {
-            let a = Double(rgba[i + 3]) / 255.0
-            if a > 0.1 {
-                r += Double(rgba[i]) * a
-                g += Double(rgba[i + 1]) * a
-                b += Double(rgba[i + 2]) * a
-                n += a
-            }
-            i += 4
-        }
-        if n <= 0 { return nil }
-        return UIColor(red: CGFloat(r / n / 255.0), green: CGFloat(g / n / 255.0), blue: CGFloat(b / n / 255.0), alpha: 1)
-    }
+    var averageColor: UIColor? { return self }
 
     var hexString: String {
         var r: CGFloat = 0

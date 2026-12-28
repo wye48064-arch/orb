@@ -78,7 +78,8 @@ enum EPUBParser {
         for idref in delegate.spine {
             guard let item = delegate.manifest[idref], let href = item["href"] else { continue }
             let path = joinPath(baseDir, removingFragment(href))
-            guard let chData = files[path], let s = Net.decode(data: chData) else { continue }
+            guard let chData = files[path] else { continue }
+            let s = Net.decode(data: chData)
             var body = extractBody(s)
             if body.isEmpty { body = s }
             let html = sanitizeBody(body)

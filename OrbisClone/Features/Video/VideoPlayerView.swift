@@ -252,12 +252,12 @@ struct VideoPlayerView: View {
         p.automaticallyWaitsToMinimizeStalling = true
         player = p
 
-        statusObserver = item.observe(\.status, options: [.new]) { [weak self] it, _ in
+        statusObserver = item.observe(\.status, options: [.new]) { it, _ in
             let status = it.status
             let errMsg = it.error?.localizedDescription
             let d = CMTimeGetSeconds(it.duration)
             DispatchQueue.main.async {
-                guard let self = self, self.player === p else { return }
+                guard self.player === p else { return }
                 if status == .readyToPlay {
                     self.loading = false
                     if d.isFinite && d > 0 { self.duration = d }
@@ -272,8 +272,8 @@ struct VideoPlayerView: View {
             }
         }
 
-        timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] t in
-            guard let self = self, self.player === p else { return }
+        timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { t in
+            guard self.player === p else { return }
             let sec = CMTimeGetSeconds(t)
             if sec.isFinite && sec >= 0 {
                 self.currentTime = sec
@@ -288,8 +288,7 @@ struct VideoPlayerView: View {
             }
         }
 
-        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-            guard let self = self else { return }
+        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { _ in
             self.isPlaying = false
             if self.duration > 0 { self.currentTime = self.duration }
             self.saveHistory()
