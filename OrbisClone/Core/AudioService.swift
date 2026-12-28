@@ -442,6 +442,21 @@ final class AudioPlayer: ObservableObject {
         Task { await self.start(song, store: st) }
     }
 
+    /// 插入到当前歌曲之后，作为下一首播放
+    func playNext(_ song: Song) {
+        guard !queue.isEmpty else {
+            queue = [song]
+            queueIndex = 0
+            if let st = store {
+                Task { await self.start(song, store: st) }
+            }
+            return
+        }
+        let idx = min(max(queueIndex, 0), queue.count - 1)
+        let insertAt = min(idx + 1, queue.count)
+        queue.insert(song, at: insertAt)
+    }
+
     func next() {
         guard !queue.isEmpty else {
             restartCurrent()

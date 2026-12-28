@@ -5,88 +5,92 @@ struct AudioLibraryView: View {
     @EnvironmentObject var player: AudioPlayer
     @Environment(\.orbis) private var pal
 
-    @State private var mode = 0
+    @State private var segment = 0      // 0 歌曲 / 1 专辑 / 2 收藏
     @State private var query = ""
     @State private var results: [Song] = []
     @State private var searching = false
     @State private var searched = false
     @State private var showSources = false
-    @State private var selectedAudioSourceId = ""   // "" 表示全部已启用音源
+    @State private var selectedAudioSourceId = ""
+    @State private var searchTask: Task<Void, Never>?
+    @State private var searchRequestId = UUID()
+
+    private var pageBackground: Color {
+        pal.isDark ? Color.black : Color(.systemGroupedBackground)
+    }
+
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     var body: some View {
-        ZStack {
-            OrbisBackdrop(pal: pal).ignoresSafeArea()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    header
-                    modeBar
-                    switch mode {
-                    case 1:
-                        favoritesList
-                    case 2:
-                        recentList
-                    default:
-                        searchArea
+        NavigationStack {
+            ZStack {
+                pageBackground.ignoresSafeArea()
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Picker("分类", selection: $segment) {
+                            Text("歌曲").tag(0)
+                            Text("专辑").tag(1)
+                            Text("收藏").tag(2)
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 2)
+                        .tint(pal.accent)
+
+                        Group {
+                            switch segment {
+                            case 1:
+                                albumsContent
+                            case 2:
+                                favoritesContent
+                            default:
+                                songsContent
+                            }
+                        }
                     }
+                    .padding(.bottom, 28)
                 }
-                .padding(.horizontal, 18)
-                .padding(.top, 8)
-                .padding(.bottom, 30)
             }
-            .scrollDismissesKeyboard(.interactively)
-        }
-        .sheet(isPresented: $showSources) {
-            AudioSourceView()
-                .environmentObject(store)
-                .environment(\.orbis, pal)
+            .navigationTitle("资料库")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    sourceMenu
+                }
+            }
+            .searchable(
+                text: $query,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "搜索歌曲"
+            )
+            .onSubmit(of: .search) {
+                searchTask?.cancel()
+                searchTask = nil
+                segment = 0
+                runSearch()
+            }
+            .onChange(of: query) { newValue in
+                if !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    segment = 0
+                }
+                handleQueryChange(newValue)
+            }
+            .sheet(isPresented: $showSources) {
+                AudioSourceView()
+                    .environmentObject(store)
+                    .environment(\.orbis, pal)
+            }
+            .onDisappear {
+                searchTask?.cancel()
+                searchTask = nil
+            }
         }
     }
 
-    // MARK: 头部
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 8) {
-                // 左上角音源切换胶囊（与影库 / 书库保持一致）
-                Menu {
-                    Button { selectedAudioSourceId = "" } label: { Label("全部已启用音源", systemImage: "waveform") }
-                    Divider()
-                    ForEach(store.state.audioSources.filter { $0.enabled }) { s in
-                        Button { selectedAudioSourceId = s.id } label: { Label(s.name, systemImage: "music.note") }
-                    }
-                    Divider()
-                    Button { showSources = true } label: { Label("音源管理", systemImage: "slider.horizontal.3") }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "music.note.list")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(pal.accent)
-                        Text(activeSourceName)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(pal.ink)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundColor(pal.sub)
-                    }
-                    .padding(.horizontal, 13)
-                    .frame(height: 38)
-                    .contentShape(Capsule(style: .continuous))
-                    .liquidGlassCapsule(fillOpacity: 0.5, depth: 0.6, interactive: true)
-                }
-                Spacer(minLength: 4)
-                HeaderIconButton(symbol: "waveform", tint: pal.accent) { showSources = true }
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text("音库")
-                    .font(.system(size: 34, weight: .bold, design: .rounded))
-                    .foregroundColor(pal.ink)
-                Text("\(store.state.audioSources.filter { $0.enabled }.count) 个启用音源 · \(store.state.favorites.count) 首收藏")
-                    .font(.system(size: 12))
-                    .foregroundColor(pal.sub)
-            }
-        }
-    }
+    // MARK: 左上角音源胶囊菜单
 
     private var enabledAudioSources: [AudioSource] {
         store.state.audioSources.filter { $0.enabled }
@@ -105,199 +109,227 @@ struct AudioLibraryView: View {
            let picked = enabledAudioSources.first(where: { $0.id == selectedAudioSourceId }) {
             return picked.name
         }
-        return enabledAudioSources.isEmpty ? "全部音源" : "全部音源"
+        return "全部音源"
     }
 
-    // MARK: 模式切换
-
-    private var modeBar: some View {
-        HStack(spacing: 8) {
-            modeChip(title: "搜索", index: 0)
-            modeChip(title: "收藏 \(store.state.favorites.count)", index: 1)
-            modeChip(title: "最近 \(store.state.recentSongs.count)", index: 2)
-        }
-    }
-
-    private func modeChip(title: String, index: Int) -> some View {
-        let selected = mode == index
-        return Button(action: { mode = index }) {
-            Text(title)
-                .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                .foregroundColor(selected ? .white : pal.sub)
-                .frame(maxWidth: .infinity)
-                .frame(height: 34)
-                .background(selected ? pal.accent : pal.card)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(pal.line, lineWidth: selected ? 0 : 0.6)
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: 搜索
-
-    private var searchArea: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundColor(pal.sub)
-                    TextField("歌曲 / 歌手 / 专辑", text: $query)
-                        .font(.system(size: 14))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.search)
-                        .onSubmit { runSearch() }
-                    if !query.isEmpty {
-                        Button(action: { query = "" }) {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundColor(pal.sub.opacity(0.6))
-                        }
-                        .buttonStyle(.plain)
-                    }
+    private var sourceMenu: some View {
+        Menu {
+            Picker("音源", selection: $selectedAudioSourceId) {
+                Text("全部已启用音源").tag("")
+                ForEach(enabledAudioSources) { s in
+                    Text(s.name).tag(s.id)
                 }
-                .padding(.horizontal, 14)
-                .frame(height: 40)
-                .liquidGlassCapsule(
-                    fillOpacity: 0.60,
-                    depth: 0.6
-                )
-
-                Button(action: { runSearch() }) {
-                    Text("搜索")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 16)
-                        .frame(height: 40)
-                        .liquidGlassCapsule(
-                            tint: pal.accent,
-                            fillOpacity: 0.82,
-                            depth: 0.7,
-                            interactive: true
-                        )
-                }
-                .buttonStyle(.plain)
-                .disabled(searching || query.trimmingCharacters(in: .whitespaces).isEmpty)
-                .opacity(searching || query.trimmingCharacters(in: .whitespaces).isEmpty ? 0.6 : 1)
             }
+            Divider()
+            Button { showSources = true } label: {
+                Label("音源管理", systemImage: "slider.horizontal.3")
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "music.note.list")
+                Text(activeSourceName)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(.primary)
+        }
+    }
 
-            if searching {
-                LoadingRow(text: "正在搜索已启用的音源…")
-            } else if searched {
-                if results.isEmpty {
-                    EmptyHint(icon: "music.note.list", title: "没有找到歌曲", detail: "换个关键词试试；网易云直连仅免费歌曲可直接播放，VIP 歌曲可切到 Apple iTunes 试听 30 秒片段")
-                } else {
-                    Text("共 \(results.count) 首 · 点按整列表循环播放")
-                        .font(.system(size: 10))
-                        .foregroundColor(pal.sub)
-                    VStack(spacing: 0) {
-                        ForEach(results.indices, id: \.self) { i in
-                            SongRow(song: results[i], isCurrent: player.current?.id == results[i].id) {
-                                play(results, at: i)
-                            }
-                            if i < results.count - 1 {
-                                Divider().background(pal.line)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 4)
-                    .cardStyle(corner: 16)
-                }
+    // MARK: 歌曲
+
+    @ViewBuilder
+    private var songsContent: some View {
+        if !trimmedQuery.isEmpty {
+            if searching || !searched {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 56)
+            } else if results.isEmpty {
+                emptyHint(icon: "magnifyingglass", text: "没有找到歌曲")
             } else {
-                EmptyHint(
-                    icon: "waveform",
-                    title: "搜一首歌",
-                    detail: "当前音源：\(activeSourceName)（可在左上角切换）。支持网易云直连、Apple iTunes 试听、GD 聚合音源与自定义音源"
-                )
-                .cardStyle()
+                songList(results)
             }
+        } else if store.state.recentSongs.isEmpty {
+            emptyHint(icon: "music.note", text: "还没有歌曲")
+        } else {
+            songList(store.state.recentSongs)
+        }
+    }
+
+    // MARK: 专辑
+
+    private var albumGroups: [AlbumGroup] {
+        let pool = store.state.recentSongs + store.state.favorites
+        var seen = Set<String>()
+        var groups: [AlbumGroup] = []
+        for song in pool {
+            let title = song.album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未知专辑" : song.album
+            let artist = song.artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未知艺人" : song.artist
+            let key = title + "|" + artist
+            if seen.contains(key) { continue }
+            seen.insert(key)
+            var trackSeen = Set<String>()
+            let tracks = pool.filter { item in
+                let t = item.album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未知专辑" : item.album
+                let a = item.artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未知艺人" : item.artist
+                return t == title && a == artist
+            }.filter { trackSeen.insert($0.id).inserted }
+            groups.append(
+                AlbumGroup(
+                    id: key,
+                    title: title,
+                    artist: artist,
+                    cover: tracks.first?.cover ?? song.cover,
+                    songs: tracks
+                )
+            )
+        }
+        return groups
+    }
+
+    @ViewBuilder
+    private var albumsContent: some View {
+        let albums = albumGroups
+        if albums.isEmpty {
+            emptyHint(icon: "square.stack", text: "还没有专辑")
+        } else {
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: 14),
+                    GridItem(.flexible(), spacing: 14)
+                ],
+                alignment: .leading,
+                spacing: 20
+            ) {
+                ForEach(albums) { album in
+                    Button(action: { play(album.songs, at: 0) }) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Poster(url: album.cover, corner: 6)
+                                .aspectRatio(1, contentMode: .fit)
+                                .shadow(color: Color.black.opacity(pal.isDark ? 0.5 : 0.16), radius: 4, x: 0, y: 2)
+                            Text(album.title)
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Text(album.artist)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
         }
     }
 
     // MARK: 收藏
 
-    private var favoritesList: some View {
-        Group {
-            if store.state.favorites.isEmpty {
-                EmptyHint(icon: "heart", title: "还没有收藏", detail: "在歌曲行右侧点 ♥ 即可收藏")
-                    .cardStyle()
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(store.state.favorites.indices, id: \.self) { i in
-                        let s = store.state.favorites[i]
-                        SongRow(song: s, isCurrent: player.current?.id == s.id) {
-                            play(store.state.favorites, at: i)
-                        }
-                        if i < store.state.favorites.count - 1 {
-                            Divider().background(pal.line)
-                        }
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .cardStyle(corner: 16)
-            }
+    @ViewBuilder
+    private var favoritesContent: some View {
+        if store.state.favorites.isEmpty {
+            emptyHint(icon: "heart", text: "还没有收藏")
+        } else {
+            songList(store.state.favorites)
         }
     }
 
-    // MARK: 最近
+    // MARK: 通用列表
 
-    private var recentList: some View {
-        Group {
-            if store.state.recentSongs.isEmpty {
-                EmptyHint(icon: "clock", title: "还没有播放记录", detail: "播放过的歌曲会自动出现在这里")
-                    .cardStyle()
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(store.state.recentSongs.indices, id: \.self) { i in
-                        let s = store.state.recentSongs[i]
-                        SongRow(song: s, isCurrent: player.current?.id == s.id) {
-                            play(store.state.recentSongs, at: i)
-                        }
-                        if i < store.state.recentSongs.count - 1 {
-                            Divider().background(pal.line)
-                        }
-                    }
+    private func songList(_ songs: [Song]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(songs.indices, id: \.self) { i in
+                SongRow(song: songs[i], isCurrent: player.current?.id == songs[i].id) {
+                    play(songs, at: i)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .cardStyle(corner: 16)
+                if i < songs.count - 1 {
+                    Divider().padding(.leading, 60)
+                }
             }
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 2)
     }
 
-    // MARK: 逻辑
+    private func emptyHint(icon: String, text: String) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 32, weight: .regular))
+                .foregroundStyle(.secondary)
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 72)
+    }
 
-    private func play(_ list: [Song], at index: Int) {
-        Task { await player.playList(list, at: index, store: store) }
+    // MARK: 搜索与播放
+
+    private func handleQueryChange(_ newValue: String) {
+        searchTask?.cancel()
+        searchTask = nil
+        searchRequestId = UUID()
+        searching = false
+        searched = false
+        let k = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if k.isEmpty {
+            results = []
+            return
+        }
+        searchTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            runSearch()
+        }
     }
 
     @MainActor
     private func runSearch() {
-        let k = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if k.isEmpty || searching { return }
-        searching = true
-        searched = false
-        results = []
+        let k = trimmedQuery
+        guard !k.isEmpty else { return }
         let sources = activeAudioSources
-        if sources.isEmpty {
+        let request = UUID()
+        searchRequestId = request
+        guard !sources.isEmpty else {
+            results = []
             searching = false
-            store.showToast("没有启用的音源，请先去音源管理开启")
+            searched = true
+            store.showToast("没有启用的音源")
             return
         }
+        searching = true
+        searched = false
         Task {
             let r = await AudioService.searchAll(sources: sources, key: k)
+            guard searchRequestId == request else { return }
             results = r
             searching = false
             searched = true
         }
     }
+
+    private func play(_ list: [Song], at index: Int) {
+        guard list.indices.contains(index) else { return }
+        Task { await player.playList(list, at: index, store: store) }
+    }
 }
 
-// MARK: - 歌曲行
+private struct AlbumGroup: Identifiable {
+    let id: String
+    let title: String
+    let artist: String
+    let cover: String
+    let songs: [Song]
+}
+
+// MARK: - 歌曲行（Apple Music 风格）
 
 struct SongRow: View {
     @EnvironmentObject var store: AppStore
@@ -308,60 +340,64 @@ struct SongRow: View {
     let onTap: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
-            Poster(url: song.cover, corner: 8)
-                .frame(width: 46, height: 46)
+        HStack(spacing: 12) {
+            Button(action: onTap) {
+                HStack(spacing: 12) {
+                    Poster(url: song.cover, corner: 6)
+                        .frame(width: 48, height: 48)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(song.name)
-                    .font(.system(size: 14, weight: isCurrent ? .semibold : .regular))
-                    .foregroundColor(isCurrent ? pal.accent : pal.ink)
-                    .lineLimit(1)
-                Text(subtitle)
-                    .font(.system(size: 11))
-                    .foregroundColor(pal.sub)
-                    .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(song.name)
+                            .font(.system(size: 15, weight: isCurrent ? .semibold : .regular))
+                            .foregroundStyle(isCurrent ? pal.accent : Color.primary)
+                            .lineLimit(1)
+                        Text(song.artist.isEmpty ? "未知艺人" : song.artist)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
             }
-
-            Spacer(minLength: 4)
+            .buttonStyle(.plain)
 
             if isCurrent && player.loading {
                 ProgressView()
+                    .controlSize(.small)
+                    .frame(width: 34)
             } else {
                 Text(Fmt.duration(song.duration))
-                    .font(.system(size: 11))
-                    .foregroundColor(pal.sub)
+                    .font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 34, alignment: .trailing)
             }
 
-            Button(action: { store.toggleFavorite(song) }) {
-                Image(systemName: store.isFavorite(song) ? "heart.fill" : "heart")
-                    .font(.system(size: 14))
-                    .foregroundColor(store.isFavorite(song) ? pal.accent : pal.sub)
-                    .frame(width: 32, height: 32)
+            Menu {
+                Button {
+                    store.toggleFavorite(song)
+                } label: {
+                    Label(
+                        store.isFavorite(song) ? "取消收藏" : "收藏",
+                        systemImage: store.isFavorite(song) ? "heart.fill" : "heart"
+                    )
+                }
+                Button {
+                    player.playNext(song)
+                } label: {
+                    Label("下一首播放", systemImage: "forward.end")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 7)
         .contentShape(Rectangle())
-        .onTapGesture { onTap() }
-    }
-
-    private var subtitle: String {
-        var parts: [String] = []
-        if !song.artist.isEmpty { parts.append(song.artist) }
-        if !song.album.isEmpty { parts.append(song.album) }
-        if parts.isEmpty { parts.append(kindLabel) }
-        return parts.joined(separator: " · ")
-    }
-
-    private var kindLabel: String {
-        switch song.kind {
-        case "netease": return "网易云"
-        case "itunes": return "iTunes 试听"
-        case "gd": return "GD 聚合"
-        case "custom": return "自定义音源"
-        default: return "未知来源"
-        }
     }
 }

@@ -18,28 +18,19 @@ struct BookShelfView: View {
         GridItem(.flexible(), spacing: 14)
     ]
 
+    private var pageBackground: Color {
+        pal.isDark ? Color.black : Color(.systemGroupedBackground)
+    }
+
     private var bookTypes: [UTType] {
         var types: [UTType] = [.plainText, .text]
         if let epub = UTType(filenameExtension: "epub") { types.append(epub) }
-        // 带上 .data 兜底，避免部分文件提供方把 txt 标成通用类型导致文件不可选
         types.append(.data)
         return types
     }
 
-    private var localCount: Int {
-        store.state.books.filter { $0.isLocal }.count
-    }
-
-    private var onlineCount: Int {
-        store.state.books.filter { !$0.isLocal }.count
-    }
-
     private var shelfFilterTitle: String {
         ["全部藏书", "本地图书", "在线藏书"][min(max(shelfFilter, 0), 2)]
-    }
-
-    private var shelfFilterIcon: String {
-        ["books.vertical.fill", "doc.text.fill", "globe"][min(max(shelfFilter, 0), 2)]
     }
 
     private var filteredBooks: [Book] {
@@ -51,219 +42,193 @@ struct BookShelfView: View {
     }
 
     var body: some View {
-        ZStack {
-            OrbisBackdrop(pal: pal).ignoresSafeArea()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    header
-                    if store.state.books.isEmpty {
-                        emptyState
-                    } else if filteredBooks.isEmpty {
-                        filterEmptyState
-                    } else {
-                        grid
-                    }
+        NavigationStack {
+            ZStack {
+                pageBackground.ignoresSafeArea()
+
+                if store.state.books.isEmpty {
+                    emptyState
+                } else if filteredBooks.isEmpty {
+                    filterEmptyState
+                } else {
+                    shelfGrid
                 }
-                .padding(.horizontal, 18)
-                .padding(.top, 8)
-                .padding(.bottom, 24)
             }
-        }
-        .sheet(isPresented: $showImporter) {
-            DocumentPicker(
-                contentTypes: bookTypes,
-                allowsMultipleSelection: false,
-                onPick: { urls in
-                    showImporter = false
-                    // 等选择器完全收起后再解析，避免转场卡顿
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        handlePicked(urls)
-                    }
-                },
-                onCancel: { showImporter = false }
-            )
-        }
-        .sheet(isPresented: $showOnlineSearch) {
-            OnlineSearchView()
-                .environmentObject(store)
-                .environment(\.orbis, pal)
-        }
-        .sheet(isPresented: $showSources) {
-            BookSourceView()
-                .environmentObject(store)
-                .environment(\.orbis, pal)
-        }
-        .fullScreenCover(item: $readerRef) { ref in
-            BookReaderView(bookId: ref.id)
-                .environmentObject(store)
-                .environment(\.orbis, pal)
-        }
-        .alert("移除书籍", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
-            Button("取消", role: .cancel) { pendingDelete = nil }
-            Button("移除", role: .destructive) {
-                if let b = pendingDelete {
-                    store.removeBooks(ids: [b.id])
-                    store.showToast("已移除《\(b.title)》")
+            .navigationTitle("书库")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    filterMenu
                 }
-                pendingDelete = nil
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    addMenu
+                }
             }
-        } message: {
-            Text("确定把《\(pendingDelete?.title ?? "")》从书架移除吗？本地导入的书文件也会一并删除。")
-        }
-        .task {
-            // 后台补抓在线封面
-            for b in store.state.books where b.coverFile.isEmpty && !b.coverURL.isEmpty {
-                store.downloadCover(for: b.id, urlString: b.coverURL)
+            .sheet(isPresented: $showImporter) {
+                DocumentPicker(
+                    contentTypes: bookTypes,
+                    allowsMultipleSelection: false,
+                    onPick: { urls in
+                        showImporter = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            handlePicked(urls)
+                        }
+                    },
+                    onCancel: { showImporter = false }
+                )
+            }
+            .sheet(isPresented: $showOnlineSearch) {
+                OnlineSearchView()
+                    .environmentObject(store)
+                    .environment(\.orbis, pal)
+            }
+            .sheet(isPresented: $showSources) {
+                BookSourceView()
+                    .environmentObject(store)
+                    .environment(\.orbis, pal)
+            }
+            .fullScreenCover(item: $readerRef) { ref in
+                BookReaderView(bookId: ref.id)
+                    .environmentObject(store)
+                    .environment(\.orbis, pal)
+            }
+            .alert("移除书籍", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
+                Button("取消", role: .cancel) { pendingDelete = nil }
+                Button("移除", role: .destructive) {
+                    if let b = pendingDelete {
+                        store.removeBooks(ids: [b.id])
+                        store.showToast("已移除《\(b.title)》")
+                    }
+                    pendingDelete = nil
+                }
+            } message: {
+                Text("确定把《\(pendingDelete?.title ?? "")》从书架移除吗？本地导入的书文件也会一并删除。")
+            }
+            .task {
+                for b in store.state.books where b.coverFile.isEmpty && !b.coverURL.isEmpty {
+                    store.downloadCover(for: b.id, urlString: b.coverURL)
+                }
             }
         }
     }
 
-    // MARK: 头部
+    // MARK: 顶部工具栏
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 8) {
-                // 左上角数据源 / 范围切换胶囊（参考 WeBox 首页的左上角来源胶囊）
-                Menu {
-                    Button { withAnimation { shelfFilter = 0 } } label: { Label("全部藏书", systemImage: "books.vertical") }
-                    Button { withAnimation { shelfFilter = 1 } } label: { Label("本地图书", systemImage: "doc.text") }
-                    Button { withAnimation { shelfFilter = 2 } } label: { Label("在线藏书", systemImage: "globe") }
-                    Divider()
-                    Button { showOnlineSearch = true } label: { Label("在线找书（多书源）", systemImage: "magnifyingglass") }
-                    Button { showSources = true } label: { Label("书源管理（\(store.state.bookSources.count) 个）", systemImage: "text.book.closed") }
-                    Button { showImporter = true } label: { Label("导入本地书籍", systemImage: "doc.badge.plus") }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: shelfFilterIcon)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(pal.accent)
-                        Text(shelfFilterTitle)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(pal.ink)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundColor(pal.sub)
+    private var filterMenu: some View {
+        Menu {
+            Picker("筛选", selection: $shelfFilter) {
+                Text("全部藏书").tag(0)
+                Text("本地图书").tag(1)
+                Text("在线藏书").tag(2)
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(shelfFilterTitle)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(.primary)
+        }
+    }
+
+    private var addMenu: some View {
+        Menu {
+            Button { showImporter = true } label: {
+                Label("导入本地书籍", systemImage: "doc.badge.plus")
+            }
+            Button { showOnlineSearch = true } label: {
+                Label("在线找书", systemImage: "magnifyingglass")
+            }
+            Button { showSources = true } label: {
+                Label("管理书源", systemImage: "text.book.closed")
+            }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.primary)
+        }
+        .accessibilityLabel("添加")
+    }
+
+    // MARK: 书架网格
+
+    private var shelfGrid: some View {
+        ScrollView {
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
+                ForEach(filteredBooks) { b in
+                    Button(action: { readerRef = BookRef(id: b.id) }) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            CoverView(book: b, corner: 6)
+                                .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                                .shadow(color: Color.black.opacity(pal.isDark ? 0.55 : 0.18), radius: 4, x: 0, y: 2)
+                            Text(b.title)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Text(b.author.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未知作者" : b.author)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
-                    .padding(.horizontal, 13)
-                    .frame(height: 38)
-                    .contentShape(Capsule(style: .continuous))
-                    .liquidGlassCapsule(fillOpacity: 0.5, depth: 0.6, interactive: true)
-                }
-                Spacer(minLength: 4)
-                HStack(spacing: 8) {
-                    HeaderIconButton(symbol: "plus", tint: pal.accent) { showImporter = true }
-                    HeaderIconButton(symbol: "globe", tint: pal.accent) { showOnlineSearch = true }
-                    HeaderIconButton(symbol: "text.book.closed", tint: pal.accent) { showSources = true }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button(action: { readerRef = BookRef(id: b.id) }) {
+                            Label("开始阅读", systemImage: "book")
+                        }
+                        Button(role: .destructive, action: { pendingDelete = b }) {
+                            Label("从书架移除", systemImage: "trash")
+                        }
+                    }
                 }
             }
-            VStack(alignment: .leading, spacing: 3) {
-                Text("书库")
-                    .font(.system(size: 34, weight: .bold, design: .rounded))
-                    .foregroundColor(pal.ink)
-                Text("\(store.state.books.count) 本藏书 · 本地 \(localCount) · 在线 \(onlineCount)")
-                    .font(.system(size: 12))
-                    .foregroundColor(pal.sub)
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 28)
+        }
+    }
+
+    // MARK: 空状态（居中，无卡片）
+
+    private var emptyState: some View {
+        GeometryReader { geo in
+            ScrollView {
+                VStack(spacing: 14) {
+                    Image(systemName: "books.vertical")
+                        .font(.system(size: 40, weight: .regular))
+                        .foregroundStyle(.secondary)
+                    Text("书架还空着")
+                        .font(.headline)
+                        .foregroundStyle(.secondary)
+                    Button("导入书籍") { showImporter = true }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .tint(pal.accent)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: max(geo.size.height - 1, 0), alignment: .center)
             }
         }
     }
 
     private var filterEmptyState: some View {
-        VStack(spacing: 12) {
-            EmptyHint(
-                icon: shelfFilterIcon,
-                title: shelfFilter == 1 ? "还没有本地图书" : "还没有在线藏书",
-                detail: shelfFilter == 1 ? "从系统「文件」导入 TXT / EPUB，就能在这里离线阅读" : "用左上角的书源去在线找书，加入书架后会出现在这里"
-            )
-            HStack(spacing: 10) {
-                Button { withAnimation { shelfFilter = 0 } } label: {
-                    Text("查看全部藏书")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 18)
-                        .frame(height: 42)
-                        .background(pal.accent)
-                        .clipShape(Capsule())
+        GeometryReader { geo in
+            ScrollView {
+                VStack(spacing: 12) {
+                    Image(systemName: shelfFilter == 1 ? "doc.text" : "globe")
+                        .font(.system(size: 36, weight: .regular))
+                        .foregroundStyle(.secondary)
+                    Text(shelfFilter == 1 ? "没有本地图书" : "没有在线藏书")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
-                Button {
-                    if shelfFilter == 1 { showImporter = true } else { showOnlineSearch = true }
-                } label: {
-                    Text(shelfFilter == 1 ? "导入本地书" : "在线找书")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(pal.accent)
-                        .padding(.horizontal, 18)
-                        .frame(height: 42)
-                        .liquidGlassCapsule(fillOpacity: 0.5, depth: 0.6, interactive: true)
-                }
-                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: max(geo.size.height - 1, 0), alignment: .center)
             }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 32)
-    }
-
-    // MARK: 空状态
-
-    private var emptyState: some View {
-        VStack(spacing: 12) {
-            EmptyHint(icon: "books.vertical", title: "书架还空着", detail: "导入本地 TXT / EPUB，或通过书源在线找书并直接加入书架")
-            HStack(spacing: 10) {
-                ActionTile(symbol: "doc.badge.plus", title: "导入本地书", detail: "TXT · EPUB", tint: pal.accent) { showImporter = true }
-                ActionTile(symbol: "globe", title: "在线找书", detail: "多书源聚合搜索", tint: Color(hex: "4f8f88")) { showOnlineSearch = true }
-                ActionTile(symbol: "text.book.closed", title: "管理书源", detail: "导入 Legado 书源", tint: Color(hex: "7a5c9e")) { showSources = true }
-            }
-        }
-        .padding(.top, 30)
-    }
-
-    // MARK: 书架网格
-
-    private var grid: some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
-            ForEach(filteredBooks) { b in
-                Button(action: { readerRef = BookRef(id: b.id) }) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ZStack(alignment: .bottomLeading) {
-                            CoverView(book: b, corner: 8)
-                                .aspectRatio(0.72, contentMode: .fit)
-                                .shadow(color: Color.black.opacity(0.14), radius: 5, y: 3)
-                            if b.isLocal {
-                                Text(b.format.uppercased())
-                                    .font(.system(size: 8, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 2)
-                                    .background(Color.black.opacity(0.55))
-                                    .clipShape(RoundedRectangle(cornerRadius: 4))
-                                    .padding(4)
-                            }
-                        }
-                        Text(b.title)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(pal.ink)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Text(b.author.isEmpty ? (b.sourceName.isEmpty ? "未知作者" : b.sourceName) : b.author)
-                            .font(.system(size: 10))
-                            .foregroundColor(pal.sub)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .buttonStyle(.plain)
-                .contextMenu {
-                    Button(action: { readerRef = BookRef(id: b.id) }) {
-                        Label("开始阅读", systemImage: "book")
-                    }
-                    Button(role: .destructive, action: { pendingDelete = b }) {
-                        Label("从书架移除", systemImage: "trash")
-                    }
-                }
-            }
-        }
-        .padding(.top, 4)
     }
 
     // MARK: 导入处理
@@ -290,62 +255,5 @@ struct BookShelfView: View {
         } else if !lastErr.isEmpty {
             store.showToast("导入失败：\(lastErr)")
         }
-    }
-}
-
-// MARK: - 小部件
-
-struct HeaderIconButton: View {
-    @Environment(\.orbis) private var pal
-    let symbol: String
-    var tint: Color? = nil
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 16, weight: .medium))
-                .foregroundColor(tint ?? pal.ink)
-                .frame(width: 40, height: 40)
-                .contentShape(Circle())
-                .liquidGlassCircle(
-                    fillOpacity: 0.60,
-                    depth: 0.6,
-                    interactive: true
-                )
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-struct ActionTile: View {
-    @Environment(\.orbis) private var pal
-    let symbol: String
-    let title: String
-    let detail: String
-    var tint: Color? = nil
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 6) {
-                Image(systemName: symbol)
-                    .font(.system(size: 18))
-                    .foregroundColor(tint ?? pal.accent)
-                Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(pal.ink)
-                Text(detail)
-                    .font(.system(size: 10))
-                    .foregroundColor(pal.sub)
-                    .lineLimit(2)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .cardStyle(corner: 14)
-        }
-        .buttonStyle(.plain)
     }
 }
