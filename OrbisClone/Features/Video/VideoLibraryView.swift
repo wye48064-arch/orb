@@ -994,6 +994,8 @@ struct TMDBPlayView: View {
     @State private var loadingIds: Set<String> = []
     @State private var selectedFilter = "__all__"
     @State private var detailPick: VideoPick?
+    @State private var playCtx: PlayContext?
+    @State private var startingPlay = false
     @State private var showSources = false
     @State private var requestId = UUID()
     @State private var started = false
@@ -1058,6 +1060,7 @@ struct TMDBPlayView: View {
     }
 
     private var primaryTitle: String {
+        if startingPlay { return "正在打开播放…" }
         if topHit != nil { return "播放" }
         if enabledSources.isEmpty { return "启用影视源" }
         if isLoadingAny { return "正在匹配资源…" }
@@ -1065,7 +1068,7 @@ struct TMDBPlayView: View {
     }
 
     private var primaryDisabled: Bool {
-        topHit == nil && isLoadingAny
+        startingPlay || (topHit == nil && isLoadingAny)
     }
 
     var body: some View {
@@ -1105,6 +1108,11 @@ struct TMDBPlayView: View {
         }
         .sheet(item: $detailPick) { p in
             VideoDetailView(source: p.source, brief: p.brief)
+                .environmentObject(store)
+                .environment(\.orbis, pal)
+        }
+        .fullScreenCover(item: $playCtx) { ctx in
+            VideoPlayerView(ctx: ctx)
                 .environmentObject(store)
                 .environment(\.orbis, pal)
         }
@@ -1320,7 +1328,7 @@ struct TMDBPlayView: View {
     private var primaryButton: some View {
         Button(action: primaryAction) {
             HStack(spacing: 8) {
-                if topHit == nil && isLoadingAny {
+                if startingPlay || (topHit == nil && isLoadingAny) {
                     ProgressView().tint(.black).scaleEffect(0.8)
                 } else {
                     Image(systemName: topHit == nil && allDone ? "arrow.clockwise" : "play.fill")
@@ -1363,7 +1371,7 @@ struct TMDBPlayView: View {
     private func primaryAction() {
         if let top = topHit {
             if store.state.hapticsEnabled { Haptics.tap() }
-            detailPick = top
+            startPlay(top)
             return
         }
         if enabledSources.isEmpty {
@@ -1373,6 +1381,31 @@ struct TMDBPlayView: View {
         }
         guard !isLoadingAny else { return }
         Task { await load() }
+    }
+
+    /// 大号「播放」直接拉取首条资源的详情并进入播放器；资源卡片仍可进详情页自由切换线路与选集
+    private func startPlay(_ p: VideoPick) {
+        guard !startingPlay else { return }
+        startingPlay = true
+        Task {
+            let detail = await VideoService.fetchDetail(source: p.source, vodId: p.brief.vodId)
+            let h = store.videoHistory(sourceId: p.source.id, vodId: p.brief.vodId)
+            let ctx = VideoService.makeContext(
+                source: p.source,
+                vodId: p.brief.vodId,
+                title: p.brief.title,
+                poster: p.brief.poster,
+                detail: detail,
+                lineIndex: h?.lineIndex ?? 0,
+                episodeIndex: h?.episodeIndex ?? 0
+            )
+            startingPlay = false
+            if let ctx = ctx {
+                playCtx = ctx
+            } else {
+                store.showToast("无法播放：该资源暂时没有可用线路，点下方资源卡片可换线路")
+            }
+        }
     }
 
     // MARK: 资源选择（片源胶囊 + 每条线路的卡片）
