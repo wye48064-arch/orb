@@ -79,6 +79,8 @@ struct VideoLibraryView: View {
     @State private var feedError = ""
     @State private var feedRequestId = UUID()
     @State private var heroPage = 0
+    @State private var tmdbSections: [TMDBService.SectionData] = []
+    @State private var sectionPick: TMDBService.SectionData?
     @State private var started = false
     @State private var showSourceMenu = false
 
@@ -182,8 +184,13 @@ struct VideoLibraryView: View {
                 .environmentObject(store)
                 .environment(\.orbis, pal)
         }
-        .sheet(item: $pick) { p in
+        .fullScreenCover(item: $pick) { p in
             VideoDetailView(source: p.source, brief: p.brief)
+                .environmentObject(store)
+                .environment(\.orbis, pal)
+        }
+        .fullScreenCover(item: $sectionPick) { sec in
+            TMDBSectionListView(section: sec)
                 .environmentObject(store)
                 .environment(\.orbis, pal)
         }
@@ -546,7 +553,14 @@ struct VideoLibraryView: View {
             } else {
                 continueWatchingSection
             }
-            recommendSection
+            if isTMDB && !tmdbSections.isEmpty {
+                tmdbCategoryChips
+                ForEach(tmdbSections) { sec in
+                    tmdbSectionRow(sec)
+                }
+            } else {
+                recommendSection
+            }
         }
         .padding(.horizontal, 16)
         .padding(.top, 10)
@@ -644,6 +658,92 @@ struct VideoLibraryView: View {
                     )
             }
         }
+    }
+
+    // MARK: TMDB 分类胶囊与分区横滚
+
+    private var tmdbCategoryChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(tmdbSections.filter { $0.id != "trending" }) { sec in
+                    Button(action: { sectionPick = sec }) {
+                        Text(sec.title)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 18)
+                            .frame(height: 42)
+                            .liquidGlassCapsule(tint: Color.white.opacity(0.08), fillOpacity: 0.36, depth: 0.7, interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func tmdbSectionRow(_ sec: TMDBService.SectionData) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(sec.title)
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .foregroundColor(.white)
+                Spacer()
+                Button(action: { sectionPick = sec }) {
+                    HStack(spacing: 3) {
+                        Text("更多")
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .bold))
+                    }
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(.white.opacity(0.66))
+                }
+                .buttonStyle(.plain)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(sec.items) { b in
+                        Button(action: { openBrief(b) }) {
+                            tmdbPosterCard(b)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    /// 分区海报卡：海报 + 评分徽章 + 片名 + 年份·类型
+    private func tmdbPosterCard(_ b: VideoBrief) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ZStack(alignment: .bottomTrailing) {
+                Poster(url: b.poster, corner: 12)
+                    .frame(width: 112, height: 168)
+                if !b.score.isEmpty && b.score != "0.0" {
+                    HStack(spacing: 3) {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 8, weight: .bold))
+                        Text(b.score)
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundColor(Color(hex: "ffd166"))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Color.black.opacity(0.62))
+                    .clipShape(Capsule())
+                    .padding(6)
+                }
+            }
+            Text(b.title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(.white)
+                .lineLimit(1)
+            Text([b.year, b.typeName].filter { !$0.isEmpty }.joined(separator: " · "))
+                .font(.system(size: 10))
+                .foregroundColor(.white.opacity(0.52))
+                .lineLimit(1)
+        }
+        .frame(width: 112, alignment: .leading)
     }
 
     private var recommendSection: some View {
@@ -745,11 +845,15 @@ struct VideoLibraryView: View {
             feedPage = 1
             heroPage = 0
             items = []
+            tmdbSections = []
 
             let tmdb = isTMDB
             let key = store.state.tmdbKey
             let source = currentSource
             Task {
+                // TMDB 时趋势与分区并行拉取，分区不拖慢 Hero 出现
+                async let sectionsTask: [TMDBService.SectionData] = tmdb
+                    ? TMDBService.fetchSections(key: key) : []
                 let list: [VideoBrief]
                 if tmdb {
                     list = await TMDBService.fetchTrending(page: 1, key: key)
@@ -760,6 +864,10 @@ struct VideoLibraryView: View {
                 }
                 guard self.feedRequestId == req else { return }
                 self.items = list
+                if tmdb {
+                    self.tmdbSections = await sectionsTask
+                    guard self.feedRequestId == req else { return }
+                }
                 self.feedPage = 2
                 self.feedHasMore = list.count >= 16
                 self.feedLoading = false
@@ -830,6 +938,57 @@ struct VideoLibraryView: View {
             } else {
                 store.showToast("无法恢复播放：片源详情获取失败或片源已删除")
             }
+        }
+    }
+}
+
+// MARK: - TMDB 分区列表页（分类胶囊 / 更多 入口，整页呈现）
+
+struct TMDBSectionListView: View {
+    let section: TMDBService.SectionData
+    @EnvironmentObject var store: AppStore
+    @Environment(\.orbis) private var pal
+    @Environment(\.dismiss) private var dismiss
+    @State private var tmdbPick: VideoBrief?
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 12),
+        GridItem(.flexible(), spacing: 12),
+        GridItem(.flexible(), spacing: 12)
+    ]
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color(hex: "080a10").ignoresSafeArea()
+                ScrollView(showsIndicators: false) {
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
+                        ForEach(section.items) { b in
+                            Button(action: { tmdbPick = b }) {
+                                VideoPosterTile(brief: b)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 30)
+                }
+            }
+            .navigationTitle(section.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { dismiss() }
+                        .foregroundColor(pal.accent)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .fullScreenCover(item: $tmdbPick) { b in
+            TMDBPlayView(brief: b)
+                .environmentObject(store)
+                .environment(\.orbis, pal)
         }
     }
 }
@@ -1106,7 +1265,7 @@ struct TMDBPlayView: View {
                 .environmentObject(store)
                 .environment(\.orbis, pal)
         }
-        .sheet(item: $detailPick) { p in
+        .fullScreenCover(item: $detailPick) { p in
             VideoDetailView(source: p.source, brief: p.brief)
                 .environmentObject(store)
                 .environment(\.orbis, pal)
@@ -1975,7 +2134,7 @@ struct VideoSearchView: View {
                         .foregroundColor(pal.accent)
                 }
             }
-            .sheet(item: $pick) { p in
+            .fullScreenCover(item: $pick) { p in
                 VideoDetailView(source: p.source, brief: p.brief)
                     .environmentObject(store)
                     .environment(\.orbis, pal)
@@ -2702,7 +2861,7 @@ struct VideoRecordsView: View {
                 }
             }
             .navigationBarHidden(true)
-            .sheet(item: $pick) { p in
+            .fullScreenCover(item: $pick) { p in
                 VideoDetailView(source: p.source, brief: p.brief)
                     .environmentObject(store)
                     .environment(\.orbis, pal)
@@ -3166,7 +3325,7 @@ struct VideoBrowseView: View {
                         .foregroundColor(pal.accent)
                 }
             }
-            .sheet(item: $pick) { p in
+            .fullScreenCover(item: $pick) { p in
                 VideoDetailView(source: p.source, brief: p.brief)
                     .environmentObject(store)
                     .environment(\.orbis, pal)

@@ -385,6 +385,70 @@ enum TMDBService {
         return list
     }
 
+    /// 首页分区：一组标题 + 条目，顺序即首页展示顺序
+    struct SectionData: Identifiable {
+        let id: String
+        let title: String
+        let items: [VideoBrief]
+    }
+
+    /// 分区定义：接口路径与默认媒体类型（trending 自带 media_type，其余靠默认值）
+    private static let sectionDefs: [(id: String, title: String, path: String, mediaType: String)] = [
+        ("trending", "今日趋势", "/trending/all/day", ""),
+        ("moviePopular", "热门电影", "/movie/popular", "movie"),
+        ("tvPopular", "人气剧集", "/tv/popular", "tv"),
+        ("movieTopRated", "高分电影", "/movie/top_rated", "movie"),
+        ("chineseMovie", "华语电影", "/discover/movie?with_original_language=zh&sort_by=popularity.desc", "movie")
+    ]
+
+    /// 首页全部分区：有 Key 并行实时请求，单分区失败回退 seed 切分；
+    /// 无 Key 直接用 seed 按类型/评分切分（内置精选，不假装实时）。空分区不返回，UI 自动隐藏。
+    static func fetchSections(key: String) async -> [SectionData] {
+        let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if k.isEmpty { return seedSections() }
+        let fetched = await withTaskGroup(of: (Int, [VideoBrief]).self) { group in
+            for (i, def) in sectionDefs.enumerated() {
+                group.addTask { (i, await fetchSectionList(path: def.path, mediaType: def.mediaType, key: k)) }
+            }
+            var byIndex: [Int: [VideoBrief]] = [:]
+            for await (i, list) in group { byIndex[i] = list }
+            return byIndex
+        }
+        let fallback = Dictionary(uniqueKeysWithValues: seedSections().map { ($0.id, $0.items) })
+        return sectionDefs.enumerated().compactMap { i, def in
+            let live = fetched[i] ?? []
+            let items = live.isEmpty ? (fallback[def.id] ?? []) : live
+            return items.isEmpty ? nil : SectionData(id: def.id, title: def.title, items: items)
+        }
+    }
+
+    private static func fetchSectionList(path: String, mediaType: String, key: String) async -> [VideoBrief] {
+        var url = "\(apiBase)\(path)" + (path.contains("?") ? "&" : "?") + "language=zh-CN&page=1"
+        var headers = ["Accept": "application/json"]
+        auth(key: key, url: &url, headers: &headers)
+        guard let res = try? await Net.get(url, headers: headers, timeout: 20),
+              let raw = try? JSONSerialization.jsonObject(with: res.data, options: []),
+              let root = raw as? [String: Any],
+              let results = root["results"] as? [[String: Any]] else { return [] }
+        return results.compactMap { parse($0, defaultMediaType: mediaType) }
+    }
+
+    /// seed 切分：趋势=全部，热门=电影，人气=剧集，高分=电影按评分降序。
+    /// seed 无语言字段，华语电影无法可靠切分，无 Key 时该分区隐藏，不拿其他电影冒充。
+    private static func seedSections() -> [SectionData] {
+        let seed = seedBriefs()
+        let movies = seed.filter { $0.typeName == "电影" }
+        let shows = seed.filter { $0.typeName == "剧集" }
+        let topRated = movies.sorted { (Double($0.score) ?? 0) > (Double($1.score) ?? 0) }
+        let all: [(String, String, [VideoBrief])] = [
+            ("trending", "今日趋势", seed),
+            ("moviePopular", "热门电影", movies),
+            ("tvPopular", "人气剧集", shows),
+            ("movieTopRated", "高分电影", topRated)
+        ]
+        return all.compactMap { $0.2.isEmpty ? nil : SectionData(id: $0.0, title: $0.1, items: $0.2) }
+    }
+
     /// 搜索：无 Key 只过滤内置趋势；有 Key 实时调用 /search/multi
     static func search(key: String, query: String) async -> [VideoBrief] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -405,9 +469,11 @@ enum TMDBService {
         return results.compactMap { parse($0) }
     }
 
-    static func parse(_ d: [String: Any]) -> VideoBrief? {
+    static func parse(_ d: [String: Any], defaultMediaType: String = "") -> VideoBrief? {
         let id = Legado.str(d["id"])
-        let mt = Legado.str(d["media_type"])
+        // movie/popular 等接口不返回 media_type，用调用方给的默认类型兜底
+        let rawType = Legado.str(d["media_type"])
+        let mt = rawType.isEmpty ? defaultMediaType : rawType
         guard !id.isEmpty, mt == "movie" || mt == "tv" else { return nil }
         let title = BookService.firstNonEmpty([
             Legado.str(d["title"]), Legado.str(d["name"]),
