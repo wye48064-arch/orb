@@ -141,12 +141,23 @@ struct Song: Codable, Hashable, Identifiable {
     var albumId: String = ""
 }
 
+/// 逐字歌词片段：TTML <span> / 网易云 YRC（QQ 音乐 QRC）里的一个音节（字 / 词）及其起止时间（秒）
+struct LyricWord: Hashable {
+    var text: String
+    var start: Double
+    var end: Double
+}
+
 struct LyricLine: Identifiable, Hashable {
     let id = UUID()
     let time: Double
     let text: String
     /// 译文（没有译文时为空，播放页不显示第二行）
     var translation: String = ""
+    /// 逐字时间轴（普通 LRC 没有逐字数据时为空数组，播放页退化为整行高亮）
+    var words: [LyricWord] = []
+    /// 该行结束时间（逐字歌词才有；0 表示未知）
+    var endTime: Double = 0
 }
 
 // MARK: - 影视源（苹果 CMS VOD）

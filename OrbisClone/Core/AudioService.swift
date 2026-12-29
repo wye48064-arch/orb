@@ -201,47 +201,334 @@ enum AudioService {
 
     // MARK: - 歌词
 
-    static func lyric(song: Song, source: AudioSource) async -> String {
+    /// 音源自带歌词：网易云带 `yv=1&ytv=-1` 拿逐字 YRC 与对齐译文；GD / 自定义音源仍是普通 LRC。
+    /// 拿不到就返回空数组（调用方还有 AMLL TTML DB 可兜底）。
+    static func ownLyrics(song: Song, source: AudioSource) async -> [LyricLine] {
         if source.kind == "netease" {
-            let url = "https://music.163.com/api/song/lyric?id=\(song.trackId)&lv=1&kv=1&tv=-1"
-            if let res = try? await Net.get(url, headers: ["Referer": "https://music.163.com/"], timeout: 15),
-               let raw = try? JSONSerialization.jsonObject(with: res.data, options: []),
-               let root = raw as? [String: Any],
-               let lrc = root["lrc"] as? [String: Any] {
-                return Legado.str(lrc["lyric"])
+            let url = "https://music.163.com/api/song/lyric?id=\(song.trackId)&lv=1&kv=1&tv=-1&yv=1&ytv=-1"
+            guard let res = try? await Net.get(url, headers: ["Referer": "https://music.163.com/"], timeout: 15),
+                  let raw = try? JSONSerialization.jsonObject(with: res.data, options: []),
+                  let root = raw as? [String: Any] else { return [] }
+            let lrc = lyricField(root, "lrc")
+            let tlrc = lyricField(root, "tlyric")
+            let yrc = lyricField(root, "yrc")
+            let ytlrc = lyricField(root, "ytlrc")
+            if !yrc.isEmpty {
+                let wordLines = parseYRC(yrc, translations: ytlrc.isEmpty ? tlrc : ytlrc)
+                if !wordLines.isEmpty { return wordLines }
             }
-            return ""
+            return lrc.isEmpty ? [] : cleanLines(parseLRC(lrc, translations: tlrc))
         }
         if source.kind == "gd" {
             let base = gdBase(source)
             let ms = source.musicSource.isEmpty ? "netease" : source.musicSource
             let url = base + "?types=lyric&source=\(ms)&id=\(song.trackId)"
-            if let res = try? await Net.get(url, timeout: 15),
-               let raw = try? JSONSerialization.jsonObject(with: res.data, options: []),
-               let dict = raw as? [String: Any] {
-                return Legado.str(dict["lyric"])
-            }
-            return ""
+            guard let res = try? await Net.get(url, timeout: 15),
+                  let raw = try? JSONSerialization.jsonObject(with: res.data, options: []),
+                  let dict = raw as? [String: Any] else { return [] }
+            let lrc = Legado.str(dict["lyric"])
+            let tr = Legado.str(dict["tlyric"])
+            return lrc.isEmpty ? [] : cleanLines(parseLRC(lrc, translations: tr))
         }
         if source.kind == "custom" && !source.lyricUrl.isEmpty {
             let url = renderCustom(source.lyricUrl, song: song)
-            if let res = try? await Net.get(url, timeout: 15) { return res.text }
-        }
-        return ""
-    }
-
-    /// 网易云翻译歌词（tlyric），其他音源没有译文
-    static func lyricTranslation(song: Song, source: AudioSource) async -> String {
-        if source.kind == "netease" {
-            let url = "https://music.163.com/api/song/lyric?id=\(song.trackId)&lv=-1&tv=-1"
-            if let res = try? await Net.get(url, headers: ["Referer": "https://music.163.com/"], timeout: 15),
-               let raw = try? JSONSerialization.jsonObject(with: res.data, options: []),
-               let root = raw as? [String: Any],
-               let tl = root["tlyric"] as? [String: Any] {
-                return Legado.str(tl["lyric"])
+            if let res = try? await Net.get(url, timeout: 15), !res.text.isEmpty {
+                return cleanLines(parseLRC(res.text))
             }
         }
-        return ""
+        return []
+    }
+
+    private static func lyricField(_ root: [String: Any], _ key: String) -> String {
+        guard let box = root[key] as? [String: Any] else { return "" }
+        return Legado.str(box["lyric"])
+    }
+
+    /// 最后一道兜底：任何来源的歌词都不允许空文本行进播放页
+    private static func cleanLines(_ lines: [LyricLine]) -> [LyricLine] {
+        lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    /// 歌曲在网易云侧的 ID：网易云音源直接取 trackId；GD 聚合音源上游是网易云时也是同一个 ID
+    private static func neteaseID(song: Song, source: AudioSource) -> String? {
+        let ms = source.musicSource.isEmpty ? "netease" : source.musicSource
+        guard source.kind == "netease" || (source.kind == "gd" && ms == "netease") else { return nil }
+        let id = song.trackId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, id.allSatisfy({ $0.isNumber }) else { return nil }
+        return id
+    }
+
+    // MARK: AMLL TTML DB 逐字歌词源（https://github.com/amll-dev/amll-ttml-db）
+
+    /// AMLL TTML DB 是社区维护的 Apple Music 风格 TTML 逐字歌词库。
+    /// 有网易云 ID 就按 ID 直取；没有（iTunes / 自定义 / 非网易云上游的 GD）按「歌名 + 歌手」搜一次。
+    /// 任何失败都返回 nil，歌词只是增强项绝不影响播放；总耗时用 withTimeout 封顶。
+    static func amllLyrics(song: Song, source: AudioSource) async -> [LyricLine]? {
+        await withTimeout(seconds: 10) {
+            if let ncm = neteaseID(song: song, source: source) {
+                return await amllLyricsByNCM(ncm)
+            }
+            return await amllLyricsBySearch(song: song)
+        }
+    }
+
+    /// 给异步查询加总超时：超时按「没有结果」处理，避免慢网络拖住歌词升级
+    private static func withTimeout<T: Sendable>(seconds: Double, _ op: @escaping @Sendable () async -> T?) async -> T? {
+        await withTaskGroup(of: T?.self) { group in
+            group.addTask { await op() }
+            group.addTask {
+                _ = try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                return nil
+            }
+            let first: T? = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    /// 按网易云 ID 取 TTML：官方 API → 国内镜像 → jsDelivr → GitHub raw。
+    /// 任一源明确返回 404 就说明曲库没有这首歌，立即停止；只有网络错误 / 超时才换下一个源。
+    private static func amllLyricsByNCM(_ ncmId: String) async -> [LyricLine]? {
+        guard !ncmId.isEmpty, ncmId.allSatisfy({ $0.isNumber }) else { return nil }
+        do {
+            let res = try await Net.get("https://api.amll.dev/v1/lyrics/get?ncmMusicId=\(ncmId)", timeout: 5)
+            if let raw = try? JSONSerialization.jsonObject(with: res.data, options: []) as? [String: Any],
+               let data = raw["data"] as? [String: Any],
+               let ttml = data["lyrics"] as? String, !ttml.isEmpty {
+                let lines = cleanLines(parseTTML(ttml))
+                if !lines.isEmpty { return lines }
+            }
+        } catch NetError.http(404) {
+            return nil
+        } catch {
+            // 官方 API 不通（网络 / 超时）：继续走镜像
+        }
+        let mirrors = [
+            "https://amll-ttml-db.gbclstudio.cn/ncm-lyrics/\(ncmId).ttml",
+            "https://amll-ttml-db.stevexmh.net/ncm/\(ncmId)",
+            "https://amll.mirror.dimeta.top/api/db/ncm-lyrics/\(ncmId).ttml",
+            "https://cdn.jsdelivr.net/gh/amll-dev/amll-ttml-db@main/ncm-lyrics/\(ncmId).ttml",
+            "https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/ncm-lyrics/\(ncmId).ttml"
+        ]
+        guard let text = await fetchAMLLText(mirrors) else { return nil }
+        let lines = cleanLines(parseTTML(text))
+        return lines.isEmpty ? nil : lines
+    }
+
+    /// 依次尝试若干镜像地址；404 立刻判「曲库没有」，网络错误 / 超时换下一个；被取消时立刻停
+    private static func fetchAMLLText(_ urls: [String]) async -> String? {
+        for url in urls {
+            if Task.isCancelled { return nil }
+            do {
+                let res = try await Net.get(url, timeout: 5)
+                if !res.text.isEmpty { return res.text }
+            } catch NetError.http(404) {
+                return nil
+            } catch {
+                continue
+            }
+        }
+        return nil
+    }
+
+    /// 没有平台 ID 时按「歌名 + 歌手」在 AMLL 库里搜一次。
+    /// 只有歌名归一化后完全一致、歌手也对得上才采用，避免抓到同名不同歌。
+    private static func amllLyricsBySearch(song: Song) async -> [LyricLine]? {
+        let name = song.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return nil }
+        let artist = song.artist.components(separatedBy: " / ").first?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = "api.amll.dev"
+        comps.path = "/v1/lyrics/search"
+        // 注意：该接口带上 artistName 会直接返回空列表，所以只传歌名，歌手在本地过滤
+        comps.queryItems = [URLQueryItem(name: "musicName", value: name), URLQueryItem(name: "pageSize", value: "8")]
+        guard let url = comps.url?.absoluteString else { return nil }
+        do {
+            let res = try await Net.get(url, timeout: 5)
+            guard let raw = try? JSONSerialization.jsonObject(with: res.data, options: []) as? [String: Any],
+                  let data = raw["data"] as? [String: Any],
+                  let list = data["items"] as? [[String: Any]] else { return nil }
+            let wantTitle = normKey(name)
+            let wantArtist = normKey(song.artist)
+            var picked: [String: Any]?
+            for item in list {
+                let titles = (item["musicNames"] as? [String]) ?? []
+                guard titles.contains(where: { normKey($0) == wantTitle }) else { continue }
+                let artists = (item["artistNames"] as? [String]) ?? []
+                let artistOK = artist.isEmpty || artists.contains(where: { a in
+                    let na = normKey(a)
+                    return !na.isEmpty && (wantArtist.contains(na) || na.contains(wantArtist))
+                })
+                if artistOK { picked = item; break }
+            }
+            guard let item = picked else { return nil }
+            if let ttml = item["lyrics"] as? String, !ttml.isEmpty {
+                let lines = cleanLines(parseTTML(ttml))
+                if !lines.isEmpty { return lines }
+            }
+            guard let file = item["filename"] as? String, !file.isEmpty else { return nil }
+            let q = file.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? file
+            if let r = try? await Net.get("https://api.amll.dev/v1/lyrics/get?filename=\(q)", timeout: 5),
+               let raw = try? JSONSerialization.jsonObject(with: r.data, options: []) as? [String: Any],
+               let data = raw["data"] as? [String: Any],
+               let ttml = data["lyrics"] as? String, !ttml.isEmpty {
+                let lines = cleanLines(parseTTML(ttml))
+                if !lines.isEmpty { return lines }
+            }
+            let mirrors = [
+                "https://cdn.jsdelivr.net/gh/amll-dev/amll-ttml-db@main/raw-lyrics/\(file)",
+                "https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/raw-lyrics/\(file)"
+            ]
+            guard let text = await fetchAMLLText(mirrors) else { return nil }
+            let lines = cleanLines(parseTTML(text))
+            return lines.isEmpty ? nil : lines
+        } catch {
+            return nil
+        }
+    }
+
+    /// 归一化歌名 / 歌手用于比对：小写 + 只保留字母数字（含中日韩文字，去掉空格与标点）
+    private static func normKey(_ s: String) -> String {
+        var out = String.UnicodeScalarView()
+        for u in s.lowercased().unicodeScalars where CharacterSet.alphanumerics.contains(u) {
+            out.append(u)
+        }
+        return String(out)
+    }
+
+    // MARK: 逐字歌词解析
+
+    /// TTML 时间：`hh:mm:ss.SSS` / `mm:ss.SSS` / 纯秒数（可带 s 后缀）
+    static func parseTTMLTime(_ raw: String) -> Double? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasSuffix("s") { s.removeLast() }
+        if s.isEmpty { return nil }
+        var total = 0.0
+        for part in s.split(separator: ":") {
+            guard let v = Double(part) else { return nil }
+            total = total * 60 + v
+        }
+        return total
+    }
+
+    /// 解析 AMLL TTML DB 的 TTML 歌词文本
+    static func parseTTML(_ xml: String) -> [LyricLine] {
+        guard let data = xml.data(using: .utf8), !data.isEmpty else { return [] }
+        let delegate = TTMLParserDelegate()
+        let parser = XMLParser(data: data)
+        parser.delegate = delegate
+        _ = parser.parse()
+        return delegate.lines.sorted { $0.time < $1.time }
+    }
+
+    /// 网易云逐字歌词 YRC（QQ 音乐 QRC 同构）：`[行开始ms,行时长ms](音节开始ms,时长ms,0)文本...`
+    /// 时间戳是绝对毫秒；音节文本跟在对应时间戳之后（QRC 少末尾那个 0，这里统一按「元组 + 其后文本」拆）。
+    /// 译文（ytlrc）是普通 LRC，按行时间就近贴到对应行。
+    static func parseYRC(_ text: String, translations: String = "") -> [LyricLine] {
+        struct YRCTuple {
+            let lo: String.Index
+            let hi: String.Index
+            let start: Double
+            let dur: Double
+        }
+        var lines: [LyricLine] = []
+        for rawLine in text.components(separatedBy: .newlines) {
+            let row = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard row.hasPrefix("["), let close = row.firstIndex(of: "]") else { continue }
+            let head = row[row.index(after: row.startIndex)..<close].split(separator: ",")
+            guard let startRaw = head.first.flatMap({ Double($0) }) else { continue }
+            let lineStart = startRaw / 1000.0
+            let lineDur = head.count > 1 ? (Double(head[1]) ?? 0) / 1000.0 : 0
+            let body = row[row.index(after: close)...]
+            var tuples: [YRCTuple] = []
+            var i = body.startIndex
+            while i < body.endIndex {
+                if body[i] == "(" {
+                    var j = body.index(after: i)
+                    var nums: [Double] = []
+                    var cur = ""
+                    var ok = true
+                    while j < body.endIndex, body[j] != ")" {
+                        let ch = body[j]
+                        if ch == "," {
+                            if let v = Double(cur) { nums.append(v) } else { ok = false; break }
+                            cur = ""
+                        } else if ch.isNumber {
+                            cur.append(ch)
+                        } else {
+                            ok = false
+                            break
+                        }
+                        j = body.index(after: j)
+                    }
+                    if ok, j < body.endIndex, body[j] == ")", !cur.isEmpty, let last = Double(cur), nums.count == 1 || nums.count == 2 {
+                        nums.append(last)
+                        let hi = body.index(after: j)
+                        tuples.append(YRCTuple(lo: i, hi: hi, start: nums[0] / 1000.0, dur: nums[1] / 1000.0))
+                        i = hi
+                        continue
+                    }
+                }
+                i = body.index(after: i)
+            }
+            guard !tuples.isEmpty else { continue }
+            var words: [LyricWord] = []
+            for (k, tp) in tuples.enumerated() {
+                let textEnd = k + 1 < tuples.count ? tuples[k + 1].lo : body.endIndex
+                let seg = String(body[tp.hi..<textEnd])
+                words.append(LyricWord(text: seg, start: tp.start, end: tp.start + max(0, tp.dur)))
+            }
+            while let last = words.last, last.text.trimmingCharacters(in: .whitespaces).isEmpty { words.removeLast() }
+            guard !words.isEmpty else { continue }
+            let tailTrim = words[words.count - 1].text.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+            words[words.count - 1].text = tailTrim
+            let joined = words.map { $0.text }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !joined.isEmpty, !isCreditLine(joined) else { continue }
+            let timed = words.contains { $0.end > $0.start + 0.001 }
+            if !timed && lineDur <= 0.001 { continue }
+            let lastEnd = words.last?.end ?? lineStart
+            let end = max(lineStart + max(0, lineDur), lastEnd)
+            lines.append(LyricLine(time: lineStart, text: joined, words: words, endTime: end))
+        }
+        lines.sort { $0.time < $1.time }
+        if !translations.isEmpty { attachTranslations(&lines, from: translations) }
+        return lines
+    }
+
+    /// 把译文 LRC 按时间就近（±80ms）贴到行上（网易云 ytlrc 与 YRC 行头同源对齐）
+    private static func attachTranslations(_ lines: inout [LyricLine], from raw: String) {
+        var rows: [(time: Double, text: String)] = []
+        for rawLine in raw.components(separatedBy: .newlines) {
+            let row = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard row.hasPrefix("[") else { continue }
+            var rest = row
+            var time: Double?
+            while rest.hasPrefix("[") {
+                guard let close = rest.firstIndex(of: "]") else { break }
+                let tag = String(rest[rest.index(after: rest.startIndex)..<close])
+                rest = String(rest[rest.index(after: close)...])
+                if time == nil, let t = parseTimeTag(tag) { time = t }
+            }
+            let text = rest.trimmingCharacters(in: .whitespaces)
+            guard let t = time, !text.isEmpty else { continue }
+            rows.append((t, text))
+        }
+        guard !rows.isEmpty else { return }
+        rows.sort { $0.time < $1.time }
+        var j = 0
+        for i in lines.indices {
+            let t = lines[i].time
+            while j + 1 < rows.count && rows[j + 1].time <= t { j += 1 }
+            var best: (time: Double, text: String)?
+            if j < rows.count, abs(rows[j].time - t) <= 0.08 { best = rows[j] }
+            if j + 1 < rows.count {
+                let d = abs(rows[j + 1].time - t)
+                if d <= 0.08, best == nil || d < abs((best?.time ?? 0) - t) { best = rows[j + 1] }
+            }
+            if let b = best { lines[i].translation = b.text }
+        }
     }
 
     static func parseLRC(_ text: String, translations: String = "") -> [LyricLine] {
@@ -301,6 +588,119 @@ enum AudioService {
         guard let minutes = Double(parts[0]) else { return nil }
         guard let seconds = Double(parts[1]) else { return nil }
         return minutes * 60 + seconds
+    }
+}
+
+// MARK: - AMLL TTML 逐字歌词解析（XMLParser 委托）
+//
+// TTML 结构（AMLL TTML DB / Apple Music 歌词）：
+//   <p begin="00:29.231" end="00:32.723" ttm:agent="v1">
+//     <span begin="00:29.231" end="00:29.692">故</span><span begin="00:29.692" end="00:30.057">事</span> ...
+//     <span ttm:role="x-translation" xml:lang="zh-CN">故事的小黄花</span>
+//     <span ttm:role="x-bg" begin="..." end="..."><span begin="..">和声</span></span>
+//   </p>
+// 每个 <p> 是一行；没有 role 的 <span> 是逐字音节；x-translation 是译文；x-bg（和声）/ x-roman（音译）不进正文。
+private final class TTMLParserDelegate: NSObject, XMLParserDelegate {
+    struct Frame {
+        let name: String
+        let role: String?
+        var text: String
+    }
+
+    private(set) var lines: [LyricLine] = []
+    private var stack: [Frame] = []
+    private var inP = false
+    private var lineBegin: Double?
+    private var lineEnd: Double?
+    private var wordBegin: Double?
+    private var wordEnd: Double?
+    private var words: [LyricWord] = []
+    private var translation: String = ""
+    private var spacer: String = ""
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        let role = attributeDict["ttm:role"] ?? attributeDict["role"]
+        if elementName == "p" {
+            inP = true
+            lineBegin = attributeDict["begin"].flatMap { AudioService.parseTTMLTime($0) }
+            lineEnd = attributeDict["end"].flatMap { AudioService.parseTTMLTime($0) }
+            words = []
+            translation = ""
+            spacer = ""
+            stack = [Frame(name: "p", role: nil, text: "")]
+            return
+        }
+        guard inP else {
+            stack.append(Frame(name: elementName, role: role, text: ""))
+            return
+        }
+        if elementName == "span" {
+            let insideRole = stack.contains { $0.role != nil }
+            // 上一个音节之后的空白（英文词间空格）归属到上一个音节，保证整行文本与逐字拼接一致
+            if !spacer.isEmpty, !words.isEmpty, !insideRole {
+                words[words.count - 1].text += spacer
+            }
+            spacer = ""
+            if insideRole {
+                stack.append(Frame(name: "span", role: "nested", text: ""))
+                return
+            }
+            if role == nil {
+                wordBegin = attributeDict["begin"].flatMap { AudioService.parseTTMLTime($0) }
+                wordEnd = attributeDict["end"].flatMap { AudioService.parseTTMLTime($0) }
+                stack.append(Frame(name: "span", role: nil, text: ""))
+            } else {
+                stack.append(Frame(name: "span", role: role, text: ""))
+            }
+            return
+        }
+        stack.append(Frame(name: elementName, role: role, text: ""))
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        guard let top = stack.last else { return }
+        if top.name == "p" {
+            spacer += string
+        } else if top.name == "span" {
+            stack[stack.count - 1].text += string
+        }
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        guard inP, let frame = stack.popLast() else { return }
+        if elementName == "span" {
+            if frame.role == nil {
+                let text = frame.text
+                if !text.isEmpty {
+                    let s = wordBegin ?? lineBegin ?? 0
+                    let e = wordEnd ?? s
+                    words.append(LyricWord(text: text, start: s, end: e))
+                }
+            } else if frame.role == "x-translation" {
+                let t = frame.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if translation.isEmpty, !t.isEmpty { translation = t }
+            }
+            return
+        }
+        if elementName == "p" {
+            inP = false
+            finishLine()
+        }
+    }
+
+    private func finishLine() {
+        let joined = words.map { $0.text }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        defer {
+            words = []
+            translation = ""
+            spacer = ""
+        }
+        guard !joined.isEmpty, !words.isEmpty, !AudioService.isCreditLine(joined) else { return }
+        let first = words[0].start
+        let last = words[words.count - 1].end
+        let begin = lineBegin ?? first
+        let end = max(max(lineEnd ?? 0, last), begin)
+        lines.append(LyricLine(time: begin, text: joined, translation: translation, words: words, endTime: end))
     }
 }
 
@@ -537,12 +937,21 @@ final class AudioPlayer: ObservableObject {
             // 引擎按 URL 新建条目并从头读流；进度轮询读的是引擎当前条目的进度，切歌后自动跟到新歌
             engine.play(url: url)
             refreshNowPlayingInfo()
-            let lrc = await AudioService.lyric(song: song, source: src)
-            let tlrc = await AudioService.lyricTranslation(song: song, source: src)
-            guard token == loadToken, self.current?.id == song.id else { return }
-            // 歌词为空 / 解析失败都只是「没有歌词」，绝不影响播放
-            self.lyrics = Self.safeLyrics(lrc, translations: tlrc)
             store.addRecentSong(song)
+            // 歌词：先取音源自带歌词（网易云逐字 YRC / 普通 LRC）立即显示；
+            // 同时并行查 AMLL TTML DB（逐字更准），拿到了逐字版本（或原本没歌词）就升级。
+            // 任何一步为空 / 失败都只是「歌词少一点」，绝不影响播放
+            async let amllTask = AudioService.amllLyrics(song: song, source: src)
+            let own = await AudioService.ownLyrics(song: song, source: src)
+            guard token == loadToken, self.current?.id == song.id else { return }
+            if !own.isEmpty { self.lyrics = own }
+            let amll = await amllTask
+            guard token == loadToken, self.current?.id == song.id else { return }
+            if let amll, !amll.isEmpty {
+                if amll.contains(where: { !$0.words.isEmpty }) || own.isEmpty {
+                    self.lyrics = amll
+                }
+            }
         } catch {
             guard token == loadToken else { return }
             handleTrackFailure(error.localizedDescription)
@@ -557,12 +966,6 @@ final class AudioPlayer: ObservableObject {
         guard scheme == "http" || scheme == "https" else { return nil }
         guard let host = url.host, !host.isEmpty else { return nil }
         return url
-    }
-
-    private static func safeLyrics(_ text: String, translations: String) -> [LyricLine] {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
-        let lines = AudioService.parseLRC(text, translations: translations)
-        return lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     private func activateSession() {

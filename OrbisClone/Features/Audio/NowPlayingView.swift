@@ -58,6 +58,12 @@ struct NowPlayingView: View {
     @State private var userScrollPauseUntil: Date = .distantPast
     @State private var resumeTask: Task<Void, Never>?
 
+    // 歌词模式：播放中 3 秒无操作，底部控制区原地淡出（只改透明度、不动位置）；任何交互都叫回来并重新计时
+    @State private var controlsCollapsed = false
+    @State private var controlActivityTick = 0
+    // 进度时钟最近一次写入时的系统时间：逐字高亮在两次 0.25s 时钟之间按帧插值
+    @State private var clockAnchor: Date = Date()
+
     private var song: Song? { player.current }
 
     private var totalDuration: Double {
@@ -166,7 +172,10 @@ struct NowPlayingView: View {
         .preferredColorScheme(.dark) // 状态栏文字保持白色
         .onReceive(player.clock.$time) { value in
             guard !isScrubbing else { return }
-            if abs(value - barTime) > 0.001 { barTime = value }
+            if abs(value - barTime) > 0.001 {
+                barTime = value
+                clockAnchor = Date()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { _ in
             refreshOutput()
@@ -175,7 +184,9 @@ struct NowPlayingView: View {
             isScrubbing = false
             scrubTime = 0
             barTime = 0
+            clockAnchor = Date()
             showMore = false
+            noteActivity()
             // 封面滑动切歌自己会做「飞出 → 换歌 → 从另一侧滑回」，这里不再叠加横滑淡入
             guard !artworkSwipeSettle else { return }
             // 普通切歌（按钮 / 自动下一首）：封面横滑 + 淡入，标题同步滑入
@@ -198,13 +209,38 @@ struct NowPlayingView: View {
                 withAnimation(.easeOut(duration: 0.25)) { errorBanner = nil }
             }
         }
+        .onChange(of: player.isPlaying) { _ in
+            // 暂停时常显控制区；恢复播放重新开始 3 秒倒计时
+            noteActivity()
+        }
+        .onChange(of: lyricMode) { on in
+            if on {
+                noteActivity()
+            } else {
+                setControlsCollapsed(false)
+            }
+        }
+        .onChange(of: showMore) { _ in noteActivity() }
+        .onChange(of: showQueue) { _ in noteActivity() }
+        .onChange(of: isScrubbing) { _ in noteActivity() }
+        .onChange(of: volume) { _ in noteActivity() }
+        .task(id: controlActivityTick) {
+            // 歌词模式 + 正在播放 + 控制区可见 + 没有弹层：3 秒没人碰就原地淡出
+            guard lyricMode, player.isPlaying, !controlsCollapsed, !showMore, !showQueue else { return }
+            _ = try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            guard lyricMode, player.isPlaying, !controlsCollapsed, !showMore, !showQueue else { return }
+            withAnimation(.easeInOut(duration: 0.45)) { controlsCollapsed = true }
+        }
         .task(id: player.current?.cover ?? "") {
             await loadArtwork(coverString: player.current?.cover ?? "")
         }
         .onAppear {
             barTime = player.currentPlaybackTime
+            clockAnchor = Date()
             volume = Double(AVAudioSession.sharedInstance().outputVolume)
             refreshOutput()
+            noteActivity()
         }
         .onDisappear {
             resumeTask?.cancel()
@@ -328,6 +364,11 @@ struct NowPlayingView: View {
             bottomRow
             Color.clear.frame(height: plan.bottomGap)
         }
+        // 歌词模式自动淡出：只改透明度，布局与位置完全不动（进度条 / 控制排 / 音量 / 底排不会跑位）
+        .opacity(controlsCollapsed ? 0 : 1)
+        .allowsHitTesting(!controlsCollapsed)
+        .accessibilityHidden(controlsCollapsed)
+        .animation(.easeInOut(duration: 0.35), value: controlsCollapsed)
     }
 
     // MARK: 封面加载（失败保留上一张 / 占位渐变，不崩）
@@ -473,6 +514,7 @@ struct NowPlayingView: View {
 
     private var starButton: some View {
         Button(action: {
+            noteActivity()
             guard let s = song else { return }
             store.toggleFavorite(s)
             // 点击回弹：先放大到 1.28 再 spring 回到 1
@@ -494,6 +536,7 @@ struct NowPlayingView: View {
 
     private var moreMenu: some View {
         Button(action: {
+            noteActivity()
             withAnimation(.spring(response: 0.36, dampingFraction: 0.72)) {
                 showMore.toggle()
             }
@@ -592,11 +635,7 @@ struct NowPlayingView: View {
     private func lyricRow(index: Int, line: LyricLine) -> some View {
         let active = index == currentLyricIndex
         return VStack(alignment: .leading, spacing: active ? 6 : 4) {
-            Text(line.text)
-                .font(.system(size: active ? 28 : 24, weight: active ? .bold : .semibold))
-                .foregroundColor(active ? Color.white : Color.white.opacity(0.42))
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
+            lyricLineText(line: line, active: active)
 
             if !line.translation.isEmpty {
                 Text(line.translation)
@@ -612,8 +651,35 @@ struct NowPlayingView: View {
         .animation(.easeInOut(duration: 0.25), value: active)
     }
 
+    /// 歌词正文：普通行整行显示；当前行带逐字时间轴（网易云 YRC / AMLL TTML）走卡拉 OK 逐字高亮
+    @ViewBuilder
+    private func lyricLineText(line: LyricLine, active: Bool) -> some View {
+        if active && !line.words.isEmpty {
+            KaraokeLyricText(
+                words: line.words,
+                size: 28,
+                weight: .bold,
+                playing: player.isPlaying && !isScrubbing,
+                baseTime: shownTime,
+                anchor: clockAnchor
+            )
+        } else {
+            Text(line.text)
+                .font(.system(size: active ? 28 : 24, weight: active ? .bold : .semibold))
+                .foregroundColor(active ? Color.white : Color.white.opacity(0.42))
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     /// 点歌词：seek 到该行时间并继续播放，同时暂停自动滚动 3 秒
     private func seekToLyric(_ line: LyricLine) {
+        // 控制区藏起来时第一次点歌词只把控制区叫回来（Apple Music 同款），不跳进度
+        if controlsCollapsed {
+            noteActivity()
+            return
+        }
+        noteActivity()
         let target = max(0, line.time)
         guard target.isFinite else { return }
         isScrubbing = false
@@ -624,7 +690,21 @@ struct NowPlayingView: View {
             player.toggle()
         }
         barTime = target
+        clockAnchor = Date()
         userScrollPauseUntil = Date().addingTimeInterval(3)
+    }
+
+    /// 任意交互：底部控制区立刻恢复显示（如果在淡出状态），并重新开始 3 秒自动淡出倒计时
+    private func noteActivity() {
+        controlActivityTick &+= 1
+        if controlsCollapsed {
+            withAnimation(.easeInOut(duration: 0.3)) { controlsCollapsed = false }
+        }
+    }
+
+    private func setControlsCollapsed(_ collapsed: Bool) {
+        guard controlsCollapsed != collapsed else { return }
+        withAnimation(.easeInOut(duration: 0.3)) { controlsCollapsed = collapsed }
     }
 
     private var lyricsPane: some View {
@@ -663,8 +743,13 @@ struct NowPlayingView: View {
                 DragGesture(minimumDistance: 6)
                     .onChanged { _ in
                         userScrollPauseUntil = Date().addingTimeInterval(3)
+                        noteActivity()
                         scheduleResume(proxy)
                     }
+            )
+            // 轻点歌词区（没点在某一行上）：只负责把自动淡出的控制区叫回来 / 重新计时
+            .simultaneousGesture(
+                TapGesture().onEnded { noteActivity() }
             )
             .onChange(of: currentLyricIndex) { idx in
                 guard idx >= 0, Date() >= userScrollPauseUntil else { return }
@@ -709,6 +794,7 @@ struct NowPlayingView: View {
                     isScrubbing: isScrubbing,
                     smooth: player.isPlaying && !isScrubbing,
                     onChanged: { ratio in
+                        noteActivity()
                         if !isScrubbing {
                             wasPlayingBeforeScrub = player.isPlaying
                             isScrubbing = true
@@ -716,9 +802,11 @@ struct NowPlayingView: View {
                         scrubTime = ratio * max(totalDuration, 0.01)
                     },
                     onEnded: { ratio in
+                        noteActivity()
                         let target = ratio * max(totalDuration, 0.01)
                         scrubTime = target
                         barTime = target
+                        clockAnchor = Date()
                         isScrubbing = false
                         player.seek(target, resume: wasPlayingBeforeScrub)
                     }
@@ -801,7 +889,10 @@ struct NowPlayingView: View {
         enabled: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        Button(action: {
+            noteActivity()
+            action()
+        }) {
             Image(systemName: symbol)
                 .font(.system(size: size, weight: .medium))
                 .foregroundColor(active ? Color.white : Color.white.opacity(0.38))
@@ -815,7 +906,10 @@ struct NowPlayingView: View {
     }
 
     private var playPauseButton: some View {
-        Button(action: { player.toggle() }) {
+        Button(action: {
+            noteActivity()
+            player.toggle()
+        }) {
             Group {
                 if player.loading {
                     ProgressView()
@@ -877,6 +971,7 @@ struct NowPlayingView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Button(action: {
+                noteActivity()
                 withAnimation(.spring(response: 0.45, dampingFraction: 0.9)) {
                     lyricMode.toggle()
                 }
@@ -912,6 +1007,56 @@ struct NowPlayingView: View {
         } else {
             outputName = "本机扬声器"
         }
+    }
+}
+
+// MARK: - 逐字高亮歌词行（Apple Music 卡拉 OK 样式）
+
+/// 当前行的逐字高亮：已唱的字 100% 白，正在唱的字随进度从 42% 渐亮到 100%，未唱的字保持 42%。
+/// 播放进度时钟 0.25s 才跳一次，这里用 TimelineView 在两次时钟之间按帧线性插值（最多向前补 0.35s），
+/// 逐字点亮是连续渐变而不是一格一格跳；暂停 / 拖动进度条时停表，直接按 baseTime 静态渲染。
+private struct KaraokeLyricText: View {
+    let words: [LyricWord]
+    let size: CGFloat
+    let weight: Font.Weight
+    let playing: Bool
+    /// 最近一次进度时钟（秒）
+    let baseTime: Double
+    /// baseTime 写入时的系统时间
+    let anchor: Date
+
+    private static let unsung: Double = 0.42
+    private static let sung: Double = 1.0
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !playing)) { context in
+            line(at: time(at: context.date))
+                .font(.system(size: size, weight: weight))
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func time(at date: Date) -> Double {
+        guard playing else { return baseTime }
+        let dt = date.timeIntervalSince(anchor)
+        return baseTime + min(max(dt, 0), 0.35)
+    }
+
+    private func line(at t: Double) -> Text {
+        var out = Text(verbatim: "")
+        for w in words {
+            out = out + Text(w.text).foregroundColor(Color.white.opacity(alpha(w, at: t)))
+        }
+        return out
+    }
+
+    private func alpha(_ w: LyricWord, at t: Double) -> Double {
+        let span = w.end - w.start
+        if t <= w.start { return Self.unsung }
+        if t >= w.end || span <= 0.001 { return Self.sung }
+        let p = min(max((t - w.start) / span, 0), 1)
+        return Self.unsung + (Self.sung - Self.unsung) * p
     }
 }
 
