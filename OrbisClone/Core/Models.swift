@@ -158,6 +158,8 @@ struct LyricLine: Identifiable, Hashable {
     var words: [LyricWord] = []
     /// 该行结束时间（逐字歌词才有；0 表示未知）
     var endTime: Double = 0
+    /// 制作名单行（作词 / 作曲 / 混音工程师 / 母带工程师 等）：保留在时间轴里参与高亮与 seek 计算，只在播放页隐藏显示
+    var isCredit: Bool = false
 }
 
 // MARK: - 影视源（苹果 CMS VOD）

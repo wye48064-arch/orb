@@ -104,15 +104,45 @@ struct NowPlayingView: View {
         return store.isFavorite(s)
     }
 
+    /// 歌词字号：当前行与非当前行同一字号（Apple Music 34pt Bold），非当前行只降透明度
+    private static let lyricTextSize: CGFloat = 34
+    /// 非当前歌词行透明度
+    private static let lyricDimOpacity: Double = 0.36
+
+    /// 当前高亮行在完整歌词数组里的下标。
+    /// 制作名单行保留在时间轴里（不删数据）：这里会跳过 isCredit 行，让高亮落在最近一条可见歌词上；
+    /// 下标仍是在 `player.lyrics` 完整数组中的原始下标，与显示行的 `.id` 一一对应，点行 seek 不受影响。
     private var currentLyricIndex: Int {
         let lines = player.lyrics
         guard !lines.isEmpty else { return -1 }
         let t = shownTime + 0.15
         var idx = -1
         for (i, l) in lines.enumerated() {
-            if l.time <= t { idx = i } else { break }
+            if l.time <= t {
+                if !l.isCredit { idx = i }
+            } else { break }
         }
+        // 还没唱到第一条可见歌词（开头只有制作名单 / 前奏）：让第一行正文先高亮，和 Apple Music 一样有主行
+        if idx == -1 { idx = lines.firstIndex(where: { !$0.isCredit }) ?? -1 }
         return idx
+    }
+
+    /// 歌词展示行：index 是它在完整歌词数组 `player.lyrics` 里的原始下标（制作名单被隐藏后下标依然对齐），
+    /// 既作为列表 id，也让高亮行（currentLyricIndex）能直接和它比较，点行 seek 用的是同一份原始行数据。
+    private struct VisibleLyricItem: Identifiable {
+        let index: Int
+        let line: LyricLine
+        var id: Int { index }
+    }
+
+    /// 歌词展示列表：只把制作名单从显示里剔除，原数组下标与时间轴数据保持不变
+    private var visibleLyricItems: [VisibleLyricItem] {
+        var items: [VisibleLyricItem] = []
+        items.reserveCapacity(player.lyrics.count)
+        for (index, line) in player.lyrics.enumerated() where !line.isCredit {
+            items.append(VisibleLyricItem(index: index, line: line))
+        }
+        return items
     }
 
     // MARK: Body
@@ -345,7 +375,7 @@ struct NowPlayingView: View {
         VStack(spacing: 0) {
             Color.clear.frame(height: plan.lyricsTopPadding)
             lyricHeaderRow
-            lyricsPane
+            lyricsPane(plan: plan)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -639,8 +669,8 @@ struct NowPlayingView: View {
 
             if !line.translation.isEmpty {
                 Text(line.translation)
-                    .font(.system(size: active ? 15 : 13))
-                    .foregroundColor(Color.white.opacity(active ? 0.62 : 0.28))
+                    .font(.system(size: active ? 18 : 16, weight: .semibold))
+                    .foregroundColor(Color.white.opacity(active ? 0.62 : 0.30))
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -651,13 +681,14 @@ struct NowPlayingView: View {
         .animation(.easeInOut(duration: 0.25), value: active)
     }
 
-    /// 歌词正文：普通行整行显示；当前行带逐字时间轴（网易云 YRC / AMLL TTML）走卡拉 OK 逐字高亮
+    /// 歌词正文：普通行整行显示；当前行带逐字时间轴（网易云 YRC / AMLL TTML）走卡拉 OK 逐字高亮。
+    /// 当前行与非当前行同字号 34pt Bold（照 Apple Music），非当前行只降透明度到 0.36。
     @ViewBuilder
     private func lyricLineText(line: LyricLine, active: Bool) -> some View {
         if active && !line.words.isEmpty {
             KaraokeLyricText(
                 words: line.words,
-                size: 28,
+                size: Self.lyricTextSize,
                 weight: .bold,
                 playing: player.isPlaying && !isScrubbing,
                 baseTime: shownTime,
@@ -665,8 +696,8 @@ struct NowPlayingView: View {
             )
         } else {
             Text(line.text)
-                .font(.system(size: active ? 28 : 24, weight: active ? .bold : .semibold))
-                .foregroundColor(active ? Color.white : Color.white.opacity(0.42))
+                .font(.system(size: Self.lyricTextSize, weight: .bold))
+                .foregroundColor(Color.white.opacity(active ? 1.0 : Self.lyricDimOpacity))
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -707,62 +738,104 @@ struct NowPlayingView: View {
         withAnimation(.easeInOut(duration: 0.3)) { controlsCollapsed = collapsed }
     }
 
-    private var lyricsPane: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                if player.lyrics.isEmpty {
-                    Text("暂无歌词")
-                        .font(.system(size: 16))
-                        .foregroundColor(.white.opacity(0.4))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 40)
-                } else {
-                    LazyVStack(alignment: .leading, spacing: 22) {
-                        ForEach(Array(player.lyrics.enumerated()), id: \.element.id) { item in
-                            lyricRow(index: item.offset, line: item.element)
-                                .id(item.offset)
+    /// 歌词行距（Apple Music 实测行中心距约 67.7pt：34pt 字行高约 40.8 + 27 = 67.8）
+    private static let lyricRowSpacing: CGFloat = 27
+    /// 估算行高：用于换算滚动锚点，让当前行中心落在安全区垂直中线
+    private static let lyricRowEstimate: CGFloat = 41
+
+    /// 把当前行居中到安全区垂直中线所需的滚动锚点与上下留白。
+    /// 设 pane 顶距安全区顶为 paneTop、高为 paneH，目标行中心在 pane 内 y = safeH/2 - paneTop。
+    /// scrollTo(anchor: y) 会把行内 y 比例点放到滚动视口同一比例处：行中心落点 = y*paneH + (0.5 - y)*rowH，
+    /// 令其等于目标即得 y = (C - rowH/2)/(paneH - rowH)；再取 topPad = y*(paneH-rowH)、bottomPad = (1-y)*(paneH-rowH)，
+    /// 保证第一行和最后一行都能滚到中线。safeH 即播放页安全区高度，控件区高度取 PhonePlayerPlan 的固定块。
+    private func lyricScrollAnchor(paneH: CGFloat, paneTop: CGFloat, safeH: CGFloat) -> (anchor: CGFloat, topPad: CGFloat, bottomPad: CGFloat) {
+        let rowH = Self.lyricRowEstimate
+        let travel = max(paneH - rowH, 1)
+        let targetCenter = safeH / 2 - paneTop
+        let topPad = min(max(targetCenter - rowH / 2, 0), travel)
+        let anchor = min(max(topPad / travel, 0), 1)
+        let bottomPad = max(travel - topPad, 0)
+        return (anchor, topPad, bottomPad)
+    }
+
+    private func lyricsPane(plan: PhonePlayerPlan) -> some View {
+        let safeH = max(plan.size.height, 1)
+        let controlsH = PhonePlayerPlan.progressHeight + PhonePlayerPlan.progressToTransport
+            + PhonePlayerPlan.transportHeight + PhonePlayerPlan.transportToVolume
+            + PhonePlayerPlan.volumeHeight + PhonePlayerPlan.volumeToFooter
+            + PhonePlayerPlan.footerHeight + plan.bottomGap
+        return GeometryReader { geo in
+            let paneH = max(geo.size.height, 1)
+            // 安全区总高 = 顶部留白 + 头部 + 歌词区 + 底部控制区，由此反推歌词区顶部在安全区里的 y
+            let paneTop = max(safeH - paneH - controlsH, 0)
+            let metrics = lyricScrollAnchor(paneH: paneH, paneTop: paneTop, safeH: safeH)
+            let rowAnchor = UnitPoint(x: 0.5, y: metrics.anchor)
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    if visibleLyricItems.isEmpty {
+                        Text("暂无歌词")
+                            .font(.system(size: 16))
+                            .foregroundColor(.white.opacity(0.4))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 40)
+                    } else {
+                        // 只展示非制作名单行；.id 沿用完整歌词数组里的原始下标，高亮 / 滚动 / 点击 seek 全部对得上
+                        LazyVStack(alignment: .leading, spacing: Self.lyricRowSpacing) {
+                            ForEach(visibleLyricItems) { item in
+                                lyricRow(index: item.index, line: item.line)
+                                    .id(item.index)
+                            }
                         }
+                        .padding(.top, metrics.topPad)
+                        .padding(.bottom, metrics.bottomPad)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(.vertical, 110)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-            }
-            .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: .black, location: 0.14),
-                        .init(color: .black, location: 0.86),
-                        .init(color: .clear, location: 1)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .black, location: 0.14),
+                            .init(color: .black, location: 0.86),
+                            .init(color: .clear, location: 1)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                 )
-            )
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 6)
-                    .onChanged { _ in
-                        userScrollPauseUntil = Date().addingTimeInterval(3)
-                        noteActivity()
-                        scheduleResume(proxy)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 6)
+                        .onChanged { _ in
+                            userScrollPauseUntil = Date().addingTimeInterval(3)
+                            noteActivity()
+                            scheduleResume(proxy, anchor: rowAnchor)
+                        }
+                )
+                // 轻点歌词区（没点在某一行上）：只负责把自动淡出的控制区叫回来 / 重新计时
+                .simultaneousGesture(
+                    TapGesture().onEnded { noteActivity() }
+                )
+                .onAppear {
+                    // 首次进入歌词模式：当前行直接落在安全区中线，不做动画
+                    let idx = currentLyricIndex
+                    guard idx >= 0 else { return }
+                    DispatchQueue.main.async {
+                        proxy.scrollTo(idx, anchor: rowAnchor)
                     }
-            )
-            // 轻点歌词区（没点在某一行上）：只负责把自动淡出的控制区叫回来 / 重新计时
-            .simultaneousGesture(
-                TapGesture().onEnded { noteActivity() }
-            )
-            .onChange(of: currentLyricIndex) { idx in
-                guard idx >= 0, Date() >= userScrollPauseUntil else { return }
-                withAnimation(.easeInOut(duration: 0.45)) {
-                    proxy.scrollTo(idx, anchor: .center)
                 }
-            }
-            .onChange(of: player.lyrics.count) { _ in
-                let idx = currentLyricIndex
-                guard idx >= 0 else { return }
-                DispatchQueue.main.async {
+                .onChange(of: currentLyricIndex) { idx in
+                    guard idx >= 0, Date() >= userScrollPauseUntil else { return }
                     withAnimation(.easeInOut(duration: 0.45)) {
-                        proxy.scrollTo(idx, anchor: .center)
+                        proxy.scrollTo(idx, anchor: rowAnchor)
+                    }
+                }
+                .onChange(of: player.lyrics.count) { _ in
+                    let idx = currentLyricIndex
+                    guard idx >= 0 else { return }
+                    DispatchQueue.main.async {
+                        withAnimation(.easeInOut(duration: 0.45)) {
+                            proxy.scrollTo(idx, anchor: rowAnchor)
+                        }
                     }
                 }
             }
@@ -771,7 +844,7 @@ struct NowPlayingView: View {
         // 转场统一交给外层 topArea 的 .opacity，避免歌词区自带 offset 与外层叠加产生重影
     }
 
-    private func scheduleResume(_ proxy: ScrollViewProxy) {
+    private func scheduleResume(_ proxy: ScrollViewProxy, anchor: UnitPoint) {
         resumeTask?.cancel()
         resumeTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 3_200_000_000)
@@ -779,7 +852,7 @@ struct NowPlayingView: View {
             let idx = currentLyricIndex
             guard idx >= 0 else { return }
             withAnimation(.easeInOut(duration: 0.45)) {
-                proxy.scrollTo(idx, anchor: .center)
+                proxy.scrollTo(idx, anchor: anchor)
             }
         }
     }
@@ -980,6 +1053,12 @@ struct NowPlayingView: View {
                     .font(.system(size: 19, weight: .medium))
                     .foregroundColor(lyricMode ? Color.white : Color.white.opacity(0.7))
                     .frame(width: 46, height: 40)
+                    // 只给当前模式按钮（歌词）加激活底：Apple Music 同款浅色圆角方块；播放列表按钮保持无底
+                    .background(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .fill(Color.white.opacity(lyricMode ? 0.17 : 0))
+                    )
+                    .animation(.easeInOut(duration: 0.2), value: lyricMode)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressScaleStyle())
@@ -1012,7 +1091,7 @@ struct NowPlayingView: View {
 
 // MARK: - 逐字高亮歌词行（Apple Music 卡拉 OK 样式）
 
-/// 当前行的逐字高亮：已唱的字 100% 白，正在唱的字随进度从 42% 渐亮到 100%，未唱的字保持 42%。
+/// 当前行的逐字高亮：已唱的字 100% 白，正在唱的字随进度从 36% 渐亮到 100%，未唱的字保持 36%（与非当前行同透明度）。
 /// 播放进度时钟 0.25s 才跳一次，这里用 TimelineView 在两次时钟之间按帧线性插值（最多向前补 0.35s），
 /// 逐字点亮是连续渐变而不是一格一格跳；暂停 / 拖动进度条时停表，直接按 baseTime 静态渲染。
 private struct KaraokeLyricText: View {
@@ -1025,7 +1104,7 @@ private struct KaraokeLyricText: View {
     /// baseTime 写入时的系统时间
     let anchor: Date
 
-    private static let unsung: Double = 0.42
+    private static let unsung: Double = 0.36
     private static let sung: Double = 1.0
 
     var body: some View {
@@ -1062,10 +1141,12 @@ private struct KaraokeLyricText: View {
 
 // MARK: - 播放页氛围背景（模糊封面铺满 + 流光 + 30% 黑遮罩）
 
-/// 参照 Apple Music 正在播放页的底层做法：把当前封面放大铺满整屏、重模糊 + 降饱和当作底色，
-/// 再叠一层缓慢漂移的柔光（BetterLyrics `FluidBackgroundEffect` 的「光波」观感，这里用 SwiftUI
-/// 原生 RadialGradient + softLight 近似，避免自绘 Metal 在真机上不出图），最后压 30% 黑遮罩保证文字可读。
-/// 切歌时新旧两帧交叉淡入（旧图始终垫在底下），任何时刻都不会露出黑底。
+/// 参照 Apple Music 正在播放页的底层做法，分三层：
+/// ① 底层：从封面采样提取主色（32×32 小位图统计，纯 CPU 取色、不渲染背景），生成「上亮下深」的纵向渐变，决定整屏色相；
+/// ② 叠加：同一张封面放大铺满、重模糊（80）+ 略提亮（+0.10）+ 提饱和（×1.5），以 40% 透明度叠在渐变上，
+///    保留封面的明暗纹理和暖色氛围（单靠旧版「降饱和模糊封面」会发灰，所以主色由渐变来定）；
+/// ③ 再叠缓慢漂移的柔光（softLight 混合，不动色相）与 5% 黑遮罩保证文字可读。
+/// 切歌时模糊封面交叉淡入，主色渐变同步 0.62s 过渡到新封面的色相（旧图始终垫在底下，不露黑底）。
 private struct PlayerBackdrop: View {
     let artwork: UIImage?
     let playing: Bool
@@ -1079,6 +1160,9 @@ private struct PlayerBackdrop: View {
     @State private var fadeIn: Double = 1
     /// 柔光漂移相位（0 → 1 循环）
     @State private var phase: CGFloat = 0
+    /// 封面主色纵向渐变的两端：上部亮部色、下部深色（无封面时退回中性深灰）
+    @State private var gradientTop: Color = Color(hex: "2b2b2f")
+    @State private var gradientBottom: Color = Color(hex: "131315")
 
     private var currentID: ObjectIdentifier? { artwork.map { ObjectIdentifier($0) } }
 
@@ -1086,12 +1170,22 @@ private struct PlayerBackdrop: View {
         GeometryReader { geo in
             let size = geo.size
             ZStack {
-                if let prev = previousArtwork {
-                    coverLayer(prev, size: size)
-                }
+                // ① 封面主色纵向渐变：整屏底色不再是发灰的模糊图，而是当前封面的暖色主调（上亮下深）
+                LinearGradient(
+                    colors: [gradientTop, gradientBottom],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
 
-                coverLayer(artwork, size: size)
-                    .opacity(previousArtwork == nil ? 1 : fadeIn)
+                // ② 模糊封面 40% 透明度叠在渐变上（切歌交叉淡入）
+                ZStack {
+                    if let prev = previousArtwork {
+                        coverLayer(prev, size: size)
+                    }
+                    coverLayer(artwork, size: size)
+                        .opacity(previousArtwork == nil ? 1 : fadeIn)
+                }
+                .opacity(0.40)
 
                 fluidLight(size: size)
 
@@ -1104,6 +1198,7 @@ private struct PlayerBackdrop: View {
         .ignoresSafeArea()
         .onAppear {
             shownArtwork = artwork
+            applyPalette(for: artwork, animated: false)
             startFluidLoop()
         }
         .onChange(of: currentID) { _ in
@@ -1114,6 +1209,7 @@ private struct PlayerBackdrop: View {
             withAnimation(.easeInOut(duration: 0.62)) {
                 fadeIn = 1
             }
+            applyPalette(for: artwork, animated: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.68) {
                 previousArtwork = nil
             }
@@ -1123,7 +1219,7 @@ private struct PlayerBackdrop: View {
         .onChange(of: reduceMotion) { _ in startFluidLoop() }
     }
 
-    /// 单层：封面铺满 → 重模糊 → 降饱和 → 顶部略暗保证状态栏文字
+    /// 单层：封面铺满 → 重模糊 → 略提亮 + 提饱和保住封面色相与明暗纹理（叠在渐变上的 40% 层）
     @ViewBuilder
     private func coverLayer(_ image: UIImage?, size: CGSize) -> some View {
         ZStack {
@@ -1133,8 +1229,8 @@ private struct PlayerBackdrop: View {
                     .scaledToFill()
                     .frame(width: size.width, height: size.height)
                     .blur(radius: 80, opaque: true)
-                    .brightness(0.05)   // 模糊后整体略提亮，避免深色封面把底压成黑
-                    .saturation(1.10)   // 保留并略提封面色彩，背景贴近封面主色调，不发灰
+                    .brightness(0.10)   // 模糊后整体略提亮，延续封面的亮部
+                    .saturation(1.5)    // 保住封面暖色，叠在暖金棕渐变上不发灰
                     .scaleEffect(1.18) // 模糊后四周留出余量，避免边缘发灰
             } else {
                 LinearGradient(
@@ -1146,6 +1242,108 @@ private struct PlayerBackdrop: View {
         }
         .frame(width: size.width, height: size.height)
         .clipped()
+    }
+
+    // MARK: 封面主色 → 纵向渐变
+
+    /// 更新主色渐变：切歌时与模糊封面同一时长（0.62s）淡入新色相
+    private func applyPalette(for image: UIImage?, animated: Bool) {
+        let top: Color
+        let bottom: Color
+        if let image, let base = Self.dominantHSB(from: image) {
+            // 以封面主色为基准做 HSV 拉伸：上部提饱和提亮成「亮部色」，下部压暗成「深色」，色相保持不变
+            top = Color(
+                hue: Double(base.hue),
+                saturation: Double(min(base.saturation * 1.50, 1)),
+                brightness: Double(min(base.brightness * 1.55, 1))
+            )
+            bottom = Color(
+                hue: Double(base.hue),
+                saturation: Double(min(base.saturation * 1.43, 1)),
+                brightness: Double(max(base.brightness * 0.70, 0))
+            )
+        } else {
+            top = Color(hex: "2b2b2f")
+            bottom = Color(hex: "131315")
+        }
+        if animated {
+            withAnimation(.easeInOut(duration: 0.62)) {
+                gradientTop = top
+                gradientBottom = bottom
+            }
+        } else {
+            gradientTop = top
+            gradientBottom = bottom
+        }
+    }
+
+    /// 提取封面主色：把封面缩到 32×32 小位图逐像素统计（纯内存位图，不渲染到屏幕）。
+    /// 只统计「有颜色且亮度适中」的像素（v ∈ (0.18, 0.98)、s > 0.18），权重 = 饱和度 × 亮度靠近 0.6 的程度，
+    /// 因此大面积灰墙 / 白衣 / 黑车不会抢走主色，暖黄卷帘门这类高饱和中间调成为主色；没有合格像素时退回全图平均色。
+    private static func dominantHSB(from image: UIImage) -> (hue: CGFloat, saturation: CGFloat, brightness: CGFloat)? {
+        guard let cg = image.cgImage else { return nil }
+        let sample = 32
+        var pixels = [UInt8](repeating: 0, count: sample * sample * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        let drawn: Bool = pixels.withUnsafeMutableBytes { buffer in
+            guard let ctx = CGContext(
+                data: buffer.baseAddress,
+                width: sample,
+                height: sample,
+                bitsPerComponent: 8,
+                bytesPerRow: sample * 4,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo
+            ) else { return false }
+            ctx.interpolationQuality = .medium
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: sample, height: sample))
+            return true
+        }
+        guard drawn else { return nil }
+
+        var sumR = 0.0, sumG = 0.0, sumB = 0.0, totalW = 0.0
+        var allR = 0.0, allG = 0.0, allB = 0.0, allCount = 0.0
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let r = Double(pixels[i]) / 255.0
+            let g = Double(pixels[i + 1]) / 255.0
+            let b = Double(pixels[i + 2]) / 255.0
+            allR += r; allG += g; allB += b; allCount += 1
+            let maxC = max(r, g, b)
+            let minC = min(r, g, b)
+            guard maxC > 0 else { continue }
+            let sat = (maxC - minC) / maxC
+            let val = maxC
+            guard val > 0.18, val < 0.98, sat > 0.18 else { continue }
+            let w = sat * (1 - abs(val - 0.6) * 0.6)
+            sumR += r * w; sumG += g * w; sumB += b * w; totalW += w
+        }
+
+        var r = 0.0, g = 0.0, b = 0.0
+        if totalW > 0.0001 {
+            r = sumR / totalW; g = sumG / totalW; b = sumB / totalW
+        } else if allCount > 0 {
+            r = allR / allCount; g = allG / allCount; b = allB / allCount
+        } else {
+            return nil
+        }
+        let maxC = max(r, g, b)
+        let minC = min(r, g, b)
+        guard maxC > 0.001 else { return nil }
+        let sat = (maxC - minC) / maxC
+        let delta = maxC - minC
+        var hue = 0.0
+        if delta > 0.0001 {
+            if maxC == r {
+                hue = ((g - b) / delta).truncatingRemainder(dividingBy: 6) / 6
+            } else if maxC == g {
+                hue = ((b - r) / delta + 2) / 6
+            } else {
+                hue = ((r - g) / delta + 4) / 6
+            }
+            if hue < 0 { hue += 1 }
+        }
+        return (CGFloat(hue), CGFloat(sat), CGFloat(maxC))
     }
 
     /// 流光：两团超低透明度柔光缓慢对向漂移，softLight 混合只提亮不改色相
@@ -1286,6 +1484,8 @@ private struct NowPlayingBar: View {
             let ratio = CGFloat(min(max(fraction, 0), 1))
             // Apple Music 同款粗条：常态 6pt，拖动时加粗到 10pt，无圆点滑块
             let trackHeight: CGFloat = isScrubbing ? 10 : 6
+            // 已播放条最短也画成一小段圆角胶囊（2 倍条高），进度很小时不会缩成一个「小圆点」
+            let fillWidth = ratio > 0.0005 ? min(width, max(width * ratio, trackHeight * 2)) : 0
 
             ZStack(alignment: .leading) {
                 Capsule(style: .continuous)
@@ -1293,7 +1493,7 @@ private struct NowPlayingBar: View {
                     .frame(width: width, height: trackHeight)
                 Capsule(style: .continuous)
                     .fill(Color.white)
-                    .frame(width: max(width * ratio, 0), height: trackHeight)
+                    .frame(width: fillWidth, height: trackHeight)
             }
             .frame(width: width, height: geo.size.height, alignment: .leading)
             .contentShape(Rectangle())
@@ -1329,14 +1529,17 @@ private struct VolumeSlider: View {
         GeometryReader { geo in
             let width = max(geo.size.width, 1)
             let ratio = CGFloat(min(max(value, 0), 1))
+            // 与进度条同一套风格：6pt 圆角粗条、轨道白 30%、已填充纯白、同样最短一小段胶囊
+            let trackHeight: CGFloat = 6
+            let fillWidth = ratio > 0.0005 ? min(width, max(width * ratio, trackHeight * 2)) : 0
 
             ZStack(alignment: .leading) {
                 Capsule(style: .continuous)
-                    .fill(Color.white.opacity(0.22))
-                    .frame(width: width, height: 4)
+                    .fill(Color.white.opacity(0.30))
+                    .frame(width: width, height: trackHeight)
                 Capsule(style: .continuous)
-                    .fill(Color.white.opacity(0.92))
-                    .frame(width: max(width * ratio, 0), height: 4)
+                    .fill(Color.white)
+                    .frame(width: fillWidth, height: trackHeight)
             }
             .frame(width: width, height: geo.size.height, alignment: .leading)
             .contentShape(Rectangle())

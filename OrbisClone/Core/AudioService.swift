@@ -485,12 +485,13 @@ enum AudioService {
             let tailTrim = words[words.count - 1].text.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
             words[words.count - 1].text = tailTrim
             let joined = words.map { $0.text }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !joined.isEmpty, !isCreditLine(joined) else { continue }
+            guard !joined.isEmpty else { continue }
             let timed = words.contains { $0.end > $0.start + 0.001 }
             if !timed && lineDur <= 0.001 { continue }
             let lastEnd = words.last?.end ?? lineStart
             let end = max(lineStart + max(0, lineDur), lastEnd)
-            lines.append(LyricLine(time: lineStart, text: joined, words: words, endTime: end))
+            // 制作名单不删：打上 isCredit 标记留在时间轴里，播放页只隐藏显示
+            lines.append(LyricLine(time: lineStart, text: joined, words: words, endTime: end, isCredit: isCreditLine(joined)))
         }
         lines.sort { $0.time < $1.time }
         if !translations.isEmpty { attachTranslations(&lines, from: translations) }
@@ -563,23 +564,38 @@ enum AudioService {
                 if let t = parseTimeTag(tag) { times.append(t) }
             }
             let textOut = rest.trimmingCharacters(in: .whitespaces)
-            if textOut.isEmpty || times.isEmpty || isCreditLine(textOut) { continue }
-            for t in times { lines.append(LyricLine(time: t, text: textOut)) }
+            if textOut.isEmpty || times.isEmpty { continue }
+            // 制作名单不删：打上 isCredit 标记留在时间轴里，播放页只隐藏显示
+            let credit = isCreditLine(textOut)
+            for t in times { lines.append(LyricLine(time: t, text: textOut, isCredit: credit)) }
         }
         return lines
     }
 
-    /// 过滤歌词文件里的词曲编曲等制作名单，避免没有正文歌词时仍展示名单
+    /// 判断一行是不是制作名单（作词 / 作曲 / 编曲 / 制作人 / 混音工程师 / 母带工程师 / Producer 等）。
+    /// 只识别「角色：内容」结构：取第一个冒号前的角色名，长度短且含制作相关关键词才算；
+    /// 歌词正文里偶尔出现的冒号不受影响。命中后由解析层打 isCredit 标记，不丢时间轴，只在播放页隐藏。
     static func isCreditLine(_ text: String) -> Bool {
         let compact = text.replacingOccurrences(of: " ", with: "")
             .replacingOccurrences(of: "\t", with: "")
-        let labels = ["作词", "作曲", "编曲", "制作人", "混音", "母带", "录音", "和声", "监制", "出品", "发行", "词", "曲", "OP", "SP"]
-        for label in labels {
-            if compact.hasPrefix(label + ":") || compact.hasPrefix(label + "：") {
-                return true
-            }
-        }
-        return false
+            .replacingOccurrences(of: "\u{3000}", with: "")
+        guard let colonIdx = compact.firstIndex(where: { $0 == ":" || $0 == "：" }) else { return false }
+        let role = String(compact[..<colonIdx])
+        guard !role.isEmpty, role.count <= 20 else { return false }
+        // 单字只做整词匹配，避免误伤正文
+        if role == "词" || role == "曲" { return true }
+        let zhKeys = ["作词", "填词", "词曲", "作曲", "谱曲", "编曲", "制作", "监制", "出品", "发行",
+                      "混音", "母带", "录音", "和声", "吉他", "贝斯", "鼓", "键盘", "弦乐", "钢琴",
+                      "人声", "后期", "企划", "统筹", "策划", "音乐", "伴奏", "演唱", "原唱", "翻唱",
+                      "混缩", "工程师", "设计", "封面"]
+        if zhKeys.contains(where: { role.contains($0) }) { return true }
+        let en = role.lowercased()
+        if en == "op" || en == "sp" || en == "isrc" { return true }
+        let enKeys = ["producer", "produced", "composer", "lyricist", "lyrics", "arranger", "arranged",
+                      "mixing", "mix", "mastering", "master", "recording", "engineer", "vocal",
+                      "guitar", "bass", "drum", "keyboard", "piano", "string", "studio", "artwork",
+                      "design", "publisher", "publishing", "a&r"]
+        return enKeys.contains(where: { en.contains($0) })
     }
 
     static func parseTimeTag(_ tag: String) -> Double? {
@@ -695,12 +711,13 @@ private final class TTMLParserDelegate: NSObject, XMLParserDelegate {
             translation = ""
             spacer = ""
         }
-        guard !joined.isEmpty, !words.isEmpty, !AudioService.isCreditLine(joined) else { return }
+        guard !joined.isEmpty, !words.isEmpty else { return }
         let first = words[0].start
         let last = words[words.count - 1].end
         let begin = lineBegin ?? first
         let end = max(max(lineEnd ?? 0, last), begin)
-        lines.append(LyricLine(time: begin, text: joined, translation: translation, words: words, endTime: end))
+        // 制作名单不删：打上 isCredit 标记留在时间轴里，播放页只隐藏显示
+        lines.append(LyricLine(time: begin, text: joined, translation: translation, words: words, endTime: end, isCredit: AudioService.isCreditLine(joined)))
     }
 }
 
